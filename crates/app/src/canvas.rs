@@ -50,15 +50,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 fn navigate(app: &mut App, ui: &Ui, response: &Response) {
-    let (scroll, zoom, space) = ui.input(|i| {
+    let (scroll, zoom, space, touch) = ui.input(|i| {
         (
-            i.smooth_scroll_delta(),
+            i.translation_delta(),
             i.zoom_delta(),
             i.key_down(egui::Key::Space),
+            i.multi_touch(),
         )
     });
-    if response.hovered() {
-        if let Some(p) = response.hover_pos()
+    let touch = touch.filter(|t| response.rect.contains(t.center_pos));
+    if response.hovered() || touch.is_some() {
+        if let Some(p) = touch.map(|t| t.center_pos).or(response.hover_pos())
             && zoom != 1.0
         {
             app.camera.zoom_at(p, zoom);
@@ -66,6 +68,13 @@ fn navigate(app: &mut App, ui: &Ui, response: &Response) {
         if scroll != Vec2::ZERO {
             app.camera.pan(scroll);
         }
+    }
+    if touch.is_some() {
+        if let Some(Drag::Move { before, .. }) = app.drag.take() {
+            app.design = before;
+        }
+        app.drag = Some(Drag::Pan);
+        return;
     }
     let panning = response.dragged_by(PointerButton::Middle)
         || response.dragged_by(PointerButton::Secondary) && app.mode == Mode::Test
@@ -177,7 +186,10 @@ fn interact(app: &mut App, ui: &Ui, response: &Response) {
     });
     let pointer = response.interact_pointer_pos().or(response.hover_pos());
 
-    if response.drag_started_by(PointerButton::Primary) && !space {
+    if response.drag_started_by(PointerButton::Primary)
+        && !space
+        && !matches!(app.drag, Some(Drag::Pan))
+    {
         let at = origin.or(pointer).unwrap_or_default();
         match app.tool {
             Tool::Select => {

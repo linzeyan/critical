@@ -142,12 +142,18 @@ impl TestRun {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shared {
+    Link,
+    Code,
+}
+
 #[derive(Default)]
 pub struct Dialogs {
     pub save_as: Option<String>,
     pub import: Option<String>,
     pub import_error: Option<String>,
-    pub share: Option<String>,
+    pub share: Option<(Shared, String)>,
     pub confirm_delete_save: Option<usize>,
     pub about: bool,
 }
@@ -177,13 +183,18 @@ pub struct App {
     pub dialogs: Dialogs,
     pub dirty_store: bool,
     pub now: f64,
+    pub fit_window: bool,
 }
 
 const HISTORY: usize = 200;
+const SCREEN_ALLOWANCE: f32 = 160.0;
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, shared: Option<String>) -> Self {
         crate::theme::install(&cc.egui_ctx);
+        let first_start = cc
+            .storage
+            .is_none_or(|s| s.get_string(crate::store::STORAGE_KEY).is_none());
         let store = Store::load(cc.storage);
         let site_id = store
             .last_site
@@ -191,6 +202,7 @@ impl App {
             .and_then(SiteId::from_key)
             .unwrap_or(SiteId::Creek);
         let mut app = App::with_store(store, site_id);
+        app.fit_window = first_start;
         if let Some(code) = shared {
             app.import(&code);
         }
@@ -227,6 +239,24 @@ impl App {
             dialogs: Dialogs::default(),
             dirty_store: false,
             now: 0.0,
+            fit_window: false,
+        }
+    }
+
+    pub fn fit_first_window(&mut self, ctx: &egui::Context) {
+        if !self.fit_window {
+            return;
+        }
+        let Some((outer, screen, maximized)) = ctx.input(|i| {
+            let v = i.viewport();
+            Some((v.outer_rect?, v.monitor_size?, v.maximized))
+        }) else {
+            return;
+        };
+        self.fit_window = false;
+        let fits = outer.width() <= screen.x && outer.height() + SCREEN_ALLOWANCE <= screen.y;
+        if !fits && maximized != Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
     }
 

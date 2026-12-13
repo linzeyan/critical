@@ -1,12 +1,16 @@
 use std::collections::BTreeSet;
 
-use critical_core::reference::warren;
+use critical_core::reference::{reference, warren};
 use critical_core::{Analysis, Design, MaterialId, Point, SIZES_MM, Section, Shape, SiteId, Stock};
-use egui::{Pos2, Rect};
+use egui::{
+    Event, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2,
+    ViewportCommand, ViewportId, pos2, vec2,
+};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
-use crate::app::App;
+use crate::app::{App, Shared};
+use crate::store::{STORAGE_KEY, Store, star_text};
 
 const DESKTOP: [f32; 2] = [1360.0, 840.0];
 
@@ -32,6 +36,26 @@ fn drag(h: &mut Harness<'static, App>, from: Point, to: Point) {
     h.step();
     h.drop_at(b);
     h.step();
+}
+
+fn draw_warren(h: &mut Harness<'static, App>) -> Design {
+    let want = warren(&SiteId::Creek.site(), 4.0, h.state().stock);
+    for m in &want.members {
+        drag(h, want.joints[m.a], want.joints[m.b]);
+    }
+    want
+}
+
+fn thinnest_passing_tube() -> Stock {
+    let site = SiteId::Creek.site();
+    SIZES_MM
+        .iter()
+        .map(|&mm| Stock {
+            section: Section::new(Shape::Tube, mm).unwrap(),
+            ..Stock::DEFAULT
+        })
+        .find(|&s| Analysis::run(&warren(&site, 4.0, s), &site).passed())
+        .expect("some tube size carries the truck")
 }
 
 type Edge = [(i64, i64); 2];
@@ -65,16 +89,85 @@ fn fails_partway() -> Design {
         .expect("some bar size fails only once the truck is well onto the bridge")
 }
 
+fn play_to_the_end(h: &mut Harness<'static, App>) {
+    h.get_by_label("▶ 載重測試").click();
+    h.step();
+    let mut frames = 0;
+    while h.state().test.as_ref().is_some_and(|t| !t.finished) {
+        h.step();
+        frames += 1;
+        assert!(frames < 2000, "the load test never finished");
+    }
+}
+
 #[test]
 fn regression_fb20261213c_dragging_from_joint_to_joint_draws_a_warren_truss_that_stands() {
     let mut h = open(DESKTOP);
-    let want = warren(&SiteId::Creek.site(), 4.0, Stock::DEFAULT);
-    for m in &want.members {
-        drag(&mut h, want.joints[m.a], want.joints[m.b]);
-    }
+    let want = draw_warren(&mut h);
     let app = h.state();
     assert_eq!(edges(&app.design), edges(&want));
     assert!(app.analysis.is_stable());
+}
+
+#[test]
+fn a_truss_drawn_on_an_empty_site_passes_the_load_test_and_earns_stars() {
+    let mut h = open(DESKTOP);
+    let target = thinnest_passing_tube();
+    for _ in 0..SIZES_MM.len() {
+        let now = h.state().stock.section.size_mm;
+        if now == target.section.size_mm {
+            break;
+        }
+        let step = if now < target.section.size_mm {
+            "+"
+        } else {
+            "−"
+        };
+        h.get_by_label(step).click();
+        h.run();
+    }
+    assert_eq!(h.state().stock, target);
+    draw_warren(&mut h);
+    play_to_the_end(&mut h);
+    let app = h.state();
+    assert!(app.test.as_ref().unwrap().collapse.is_none());
+    assert!(app.analysis.passed());
+    let stars = app.store.stars(SiteId::Creek);
+    assert!(stars >= 1, "a passing bridge records at least one star");
+    let shown = star_text(stars);
+    assert!(
+        h.query_all_by_label(&shown).next().is_some(),
+        "the top bar shows {shown}"
+    );
+}
+
+#[test]
+fn a_copied_design_code_imports_back_to_the_same_bridge() {
+    let mut h = open(DESKTOP);
+    let valley = reference(SiteId::Valley);
+    h.state_mut().load_design(valley.clone());
+    h.run();
+    h.get_by_label("檔案").click();
+    h.run();
+    h.get_by_label("複製設計代碼（JSON）").click();
+    h.run();
+    let (kind, code) = h
+        .state()
+        .dialogs
+        .share
+        .clone()
+        .expect("the code dialog is open");
+    assert_eq!(kind, Shared::Code);
+    assert!(code.starts_with('{'), "the code is plain JSON: {code}");
+    h.get_by_label("設計代碼已複製");
+
+    let mut g = open(DESKTOP);
+    g.state_mut().dialogs.import = Some(code);
+    g.run();
+    g.get_by_label("匯入").click();
+    g.run();
+    assert_eq!(g.state().site.id, SiteId::Valley);
+    assert_eq!(g.state().design, valley);
 }
 
 #[test]
@@ -123,25 +216,22 @@ fn a_failing_test_plays_through_the_collapse_and_then_stops_repainting() {
     let mut h = open(DESKTOP);
     h.state_mut().load_design(fails_partway());
     h.run();
-    h.get_by_label("▶ 載重測試").click();
-    h.step();
-    let mut frames = 0;
-    while h.state().test.as_ref().is_some_and(|t| !t.finished) {
-        h.step();
-        frames += 1;
-        assert!(frames < 2000, "the collapse never finished");
-    }
+    play_to_the_end(&mut h);
     assert!(h.state().test.as_ref().unwrap().collapse.is_some());
     h.try_run()
         .expect("a finished collapse keeps redrawing a bridge that is not moving");
 }
 
+fn long_code() -> String {
+    "[12,34,0,1,120],".repeat(1500)
+}
+
 #[test]
-fn every_dialog_fits_the_smallest_window() {
+fn regression_fb20261213d_every_dialog_fits_the_smallest_window() {
     let mut h = open(crate::MIN_SIZE);
     let window = Rect::from_min_size(Pos2::ZERO, crate::MIN_SIZE.into());
     type Show = fn(&mut App);
-    let dialogs: [(Show, &[&str]); 4] = [
+    let dialogs: [(Show, &[&str]); 6] = [
         (|a| a.dialogs.about = true, &["關閉"]),
         (
             |a| a.dialogs.save_as = Some(String::new()),
@@ -151,8 +241,13 @@ fn every_dialog_fits_the_smallest_window() {
             |a| a.dialogs.import = Some(String::new()),
             &["匯入", "取消"],
         ),
+        (|a| a.dialogs.import = Some(long_code()), &["匯入", "取消"]),
         (
-            |a| a.dialogs.share = Some(a.share_url()),
+            |a| a.dialogs.share = Some((Shared::Link, a.share_url())),
+            &["再複製一次", "完成"],
+        ),
+        (
+            |a| a.dialogs.share = Some((Shared::Code, long_code())),
             &["再複製一次", "完成"],
         ),
     ];
@@ -169,4 +264,136 @@ fn every_dialog_fits_the_smallest_window() {
         h.state_mut().dialogs = Default::default();
         h.run();
     }
+}
+
+fn touch(h: &mut Harness<'static, App>, phase: TouchPhase, fingers: [Pos2; 2]) {
+    let events = &mut h.input_mut().events;
+    let (first, button) = (fingers[0], PointerButton::Primary);
+    let modifiers = Modifiers::NONE;
+    match phase {
+        TouchPhase::Start => events.push(Event::PointerButton {
+            pos: first,
+            button,
+            pressed: true,
+            modifiers,
+        }),
+        TouchPhase::Move => events.push(Event::PointerMoved(first)),
+        TouchPhase::End | TouchPhase::Cancel => {
+            events.push(Event::PointerButton {
+                pos: first,
+                button,
+                pressed: false,
+                modifiers,
+            });
+            events.push(Event::PointerGone);
+        }
+    }
+    for (i, pos) in fingers.into_iter().enumerate() {
+        events.push(Event::Touch {
+            device_id: TouchDeviceId(0),
+            id: TouchId(i as u64),
+            phase,
+            pos,
+            force: None,
+        });
+    }
+    h.step();
+}
+
+fn gesture(h: &mut Harness<'static, App>, frames: impl Fn(f32) -> [Pos2; 2]) {
+    touch(h, TouchPhase::Start, frames(0.0));
+    for k in 0..=6 {
+        touch(h, TouchPhase::Move, frames(k as f32 / 6.0));
+    }
+    touch(h, TouchPhase::End, frames(1.0));
+    h.run();
+}
+
+#[test]
+fn regression_fb20261213e_two_fingers_pan_and_pinch_the_view_without_drawing() {
+    let mut h = open(DESKTOP);
+    let untouched = h.state().design.clone();
+    let probe = Point::new(12.0, 0.0);
+    let c = h.state().camera.rect.center();
+
+    let before = h.state().camera.to_screen(probe);
+    gesture(&mut h, |t| {
+        let dx = 60.0 * t;
+        [pos2(c.x - 40.0 + dx, c.y), pos2(c.x + 40.0 + dx, c.y)]
+    });
+    let moved = h.state().camera.to_screen(probe) - before;
+    assert!(
+        (moved - vec2(60.0, 0.0)).length() < 1.0,
+        "the view follows two fingers, moved {moved:?}"
+    );
+
+    let scale = h.state().camera.scale;
+    gesture(&mut h, |t| {
+        let half = 40.0 + 40.0 * t;
+        [pos2(c.x - half, c.y), pos2(c.x + half, c.y)]
+    });
+    let zoom = h.state().camera.scale / scale;
+    assert!(
+        (zoom - 2.0).abs() < 0.05,
+        "spreading two fingers to twice the distance doubles the scale, got {zoom}"
+    );
+
+    let app = h.state();
+    assert_eq!(app.design, untouched, "a gesture must not draw");
+    assert!(app.pending.is_none() && app.drag.is_none());
+}
+
+fn window(h: &mut Harness<'static, App>, outer: Vec2, screen: Vec2) -> bool {
+    let v = h.input_mut().viewports.entry(ViewportId::ROOT).or_default();
+    v.outer_rect = Some(Rect::from_min_size(Pos2::ZERO, outer));
+    v.monitor_size = Some(screen);
+    v.maximized = Some(false);
+    h.step();
+    h.output().viewport_output[&ViewportId::ROOT]
+        .commands
+        .contains(&ViewportCommand::Maximized(true))
+}
+
+const OUTER: Vec2 = vec2(1360.0, 868.0);
+const LAPTOP: Vec2 = vec2(1470.0, 956.0);
+const MONITOR: Vec2 = vec2(1728.0, 1117.0);
+
+#[test]
+fn regression_fb20261213f_a_first_window_too_big_for_the_screen_is_maximized_once() {
+    let mut h = open(DESKTOP);
+    assert!(window(&mut h, OUTER, LAPTOP));
+    assert!(!window(&mut h, OUTER, LAPTOP), "only on the first frame");
+
+    let mut h = open(DESKTOP);
+    assert!(
+        !window(&mut h, OUTER, MONITOR),
+        "a window that fits is left alone"
+    );
+}
+
+struct Saved(String);
+
+impl eframe::Storage for Saved {
+    fn get_string(&self, key: &str) -> Option<String> {
+        (key == STORAGE_KEY).then(|| self.0.clone())
+    }
+    fn set_string(&mut self, _: &str, _: String) {}
+    fn remove_string(&mut self, _: &str) {}
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn a_window_from_an_earlier_run_is_left_at_the_size_it_was_saved() {
+    let saved: &'static Saved = Box::leak(Box::new(Saved(
+        serde_json::to_string(&Store::default()).unwrap(),
+    )));
+    let mut h = Harness::builder()
+        .with_size(DESKTOP)
+        .with_max_steps(100)
+        .build_eframe(|cc| {
+            cc.storage = Some(saved);
+            App::new(cc, None)
+        });
+    h.run();
+    assert!(!window(&mut h, OUTER, LAPTOP));
 }

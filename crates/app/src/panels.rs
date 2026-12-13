@@ -6,7 +6,7 @@ use egui::{
     Stroke, Ui, vec2,
 };
 
-use crate::app::{App, Mode, ToastKind, Tool};
+use crate::app::{App, Mode, Shared, ToastKind, Tool};
 use crate::charts::{self, Axis};
 use crate::store::star_text;
 use crate::theme::{self, *};
@@ -14,6 +14,7 @@ use crate::theme::{self, *};
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.now = ui.input(|i| i.time);
+        self.fit_first_window(ui.ctx());
         let dt = ui.input(|i| i.stable_dt).min(0.05) as f64;
         self.advance(dt);
         shortcuts(self, ui);
@@ -364,7 +365,13 @@ fn file_menu(app: &mut App, ui: &mut Ui) {
     if ui.button("複製分享連結").clicked() {
         let url = app.share_url();
         ui.ctx().copy_text(url.clone());
-        app.dialogs.share = Some(url);
+        app.dialogs.share = Some((Shared::Link, url));
+        ui.close();
+    }
+    if ui.button("複製設計代碼（JSON）").clicked() {
+        let code = critical_core::share::to_json(&app.design);
+        ui.ctx().copy_text(code.clone());
+        app.dialogs.share = Some((Shared::Code, code));
         ui.close();
     }
     if ui.button("匯入分享連結或代碼…").clicked() {
@@ -1088,6 +1095,34 @@ fn result_card(app: &mut App, ui: &mut Ui) {
     }
 }
 
+fn code_box(ui: &mut Ui, text: &mut String, name: &str, font: egui::TextStyle) {
+    let v = ui.visuals().clone();
+    let mut frame = egui::Frame::new()
+        .fill(v.text_edit_bg_color())
+        .stroke(v.widgets.inactive.bg_stroke)
+        .corner_radius(v.widgets.inactive.corner_radius)
+        .begin(ui);
+    let edit = egui::ScrollArea::vertical()
+        .max_height(160.0)
+        .show(&mut frame.content_ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .font(font)
+                    .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(6, 4))),
+            )
+            .accessible_name(name)
+        })
+        .inner;
+    if edit.has_focus() {
+        frame.frame.stroke = v.selection.stroke;
+    } else if edit.hovered() {
+        frame.frame.stroke = v.widgets.hovered.bg_stroke;
+    }
+    frame.end(ui);
+}
+
 fn dialogs(app: &mut App, ctx: &egui::Context) {
     if let Some(mut name) = app.dialogs.save_as.take() {
         let mut keep = true;
@@ -1130,13 +1165,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 RichText::new("貼上別人給你的連結；會取代目前場地的設計，可以用復原找回。")
                     .color(MUTED),
             );
-            let _ = ui
-                .add(
-                    egui::TextEdit::multiline(&mut text)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                )
-                .accessible_name("分享連結或代碼");
+            code_box(ui, &mut text, "分享連結或代碼", egui::TextStyle::Body);
             if let Some(err) = &app.dialogs.import_error {
                 ui.label(RichText::new(format!("✕ {err}")).color(COMPRESSION));
             }
@@ -1158,29 +1187,29 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    if let Some(url) = app.dialogs.share.take() {
+    if let Some((kind, text)) = app.dialogs.share.take() {
+        let (title, body, name) = match kind {
+            Shared::Link => (
+                "分享連結已複製",
+                "打開這個連結就會載入同一座橋。設計整個存在連結裡，不會上傳到任何伺服器。",
+                "分享連結",
+            ),
+            Shared::Code => (
+                "設計代碼已複製",
+                "這段 JSON 就是整座橋。貼到「匯入分享連結或代碼」就能載入，也可以存成文字檔自己保管。",
+                "設計代碼",
+            ),
+        };
         let mut keep = true;
         egui::Modal::new(egui::Id::unique("share")).show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(RichText::new("分享連結已複製").font(theme::bold(16.0)));
-            ui.label(
-                RichText::new(
-                    "打開這個連結就會載入同一座橋。設計整個存在連結裡，不會上傳到任何伺服器。",
-                )
-                .color(MUTED),
-            );
-            let mut shown = url.clone();
-            let _ = ui
-                .add(
-                    egui::TextEdit::multiline(&mut shown)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .font(egui::TextStyle::Monospace),
-                )
-                .accessible_name("分享連結");
+            ui.label(RichText::new(title).font(theme::bold(16.0)));
+            ui.label(RichText::new(body).color(MUTED));
+            let mut shown = text.clone();
+            code_box(ui, &mut shown, name, egui::TextStyle::Monospace);
             ui.horizontal(|ui| {
                 if ui.button("再複製一次").clicked() {
-                    ui.ctx().copy_text(url.clone());
+                    ui.ctx().copy_text(text.clone());
                 }
                 if primary_button(ui, "完成", true).clicked()
                     || ui.input(|i| i.key_pressed(Key::Escape))
@@ -1190,7 +1219,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
             });
         });
         if keep {
-            app.dialogs.share = Some(url);
+            app.dialogs.share = Some((kind, text));
         }
     }
 
