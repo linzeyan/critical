@@ -15,6 +15,7 @@ const JOINT_HIT: f32 = 11.0;
 const MEMBER_HIT: f32 = 7.0;
 const SLAB: f64 = 0.3;
 const HIGHLIGHT: Color32 = Color32::from_rgba_premultiplied(0xC9, 0xB5, 0x2A, 0xB4);
+const MECHANISM_PLAY: f64 = 2.5 * std::f64::consts::PI / 2.4;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
@@ -142,6 +143,30 @@ fn connect(app: &mut App, from: Anchor, to: Anchor) -> Option<usize> {
     })
 }
 
+fn member_click(app: &mut App, to: Anchor) {
+    match app.pending {
+        None => {
+            if let Anchor::Free(p) = to
+                && !app.site.can_place(p)
+            {
+                app.toast(
+                    critical_core::EditError::OutsideSite.message(),
+                    ToastKind::Warn,
+                );
+            } else {
+                app.pending = Some(to);
+            }
+        }
+        Some(from) => {
+            if anchor_point(app, to).dist(anchor_point(app, from)) < 1e-6 {
+                app.pending = None;
+            } else if let Some(end) = connect(app, from, to) {
+                app.pending = Some(Anchor::Joint(end));
+            }
+        }
+    }
+}
+
 fn interact(app: &mut App, ui: &Ui, response: &Response) {
     let (shift, space, origin) = ui.input(|i| {
         (
@@ -189,7 +214,7 @@ fn interact(app: &mut App, ui: &Ui, response: &Response) {
                 }
             }
             Tool::Member => {
-                let from = app.pending.unwrap_or_else(|| anchor_at(app, at));
+                let from = anchor_at(app, at);
                 app.drag = Some(Drag::Member { from });
             }
             Tool::Joint | Tool::Erase => {}
@@ -247,7 +272,7 @@ fn interact(app: &mut App, ui: &Ui, response: &Response) {
                 if let Some(p) = pointer {
                     let to = anchor_at(app, p);
                     if anchor_point(app, to).dist(anchor_point(app, from)) < 1e-6 {
-                        app.pending = Some(from);
+                        member_click(app, to);
                     } else if let Some(end) = connect(app, from, to) {
                         app.pending = Some(Anchor::Joint(end));
                     }
@@ -282,30 +307,7 @@ fn interact(app: &mut App, ui: &Ui, response: &Response) {
                     app.edit(|d, site| d.add_joint(site, p));
                 }
             }
-            Tool::Member => {
-                let to = anchor_at(app, at);
-                match app.pending {
-                    None => {
-                        if let Anchor::Free(p) = to
-                            && !app.site.can_place(p)
-                        {
-                            app.toast(
-                                critical_core::EditError::OutsideSite.message(),
-                                ToastKind::Warn,
-                            );
-                        } else {
-                            app.pending = Some(to);
-                        }
-                    }
-                    Some(from) => {
-                        if anchor_point(app, to).dist(anchor_point(app, from)) < 1e-6 {
-                            app.pending = None;
-                        } else if let Some(end) = connect(app, from, to) {
-                            app.pending = Some(Anchor::Joint(end));
-                        }
-                    }
-                }
-            }
+            Tool::Member => member_click(app, anchor_at(app, at)),
             Tool::Erase => {
                 if let Some(j) = hit_joint(app, &app.camera, at) {
                     app.edit(|d, _| d.remove_joint(j));
@@ -774,8 +776,13 @@ fn design(p: &egui::Painter, app: &mut App, ui: &Ui, response: &Response) {
         && app.show_mechanism
         && !d.members.is_empty()
     {
-        let t = ui.input(|i| i.time);
-        let amp = (t * 2.4).sin() * 0.7;
+        let age = app.now - app.mechanism_since;
+        let amp = if age < MECHANISM_PLAY {
+            ui.ctx().request_repaint();
+            (age * 2.4).sin() * 0.7
+        } else {
+            0.7
+        };
         let moved: Vec<Point> = d
             .joints
             .iter()
@@ -796,7 +803,6 @@ fn design(p: &egui::Painter, app: &mut App, ui: &Ui, response: &Response) {
         for &j in loose {
             p.circle_stroke(cam.to_screen(moved[j]), 7.0, Stroke::new(1.6, COMPRESSION));
         }
-        ui.ctx().request_repaint();
     }
 
     for f in app.site.fixed.iter() {
@@ -1055,7 +1061,11 @@ fn test(p: &egui::Painter, app: &mut App, ui: &Ui) {
     deck(p, &cam, &joints, deck_count, false);
     truck(p, &cam, &joints, deck_count, span, front);
     let reference = a.max_abs_force().max(1.0);
-    let pulse = ((now * 6.0).sin() * 0.5 + 0.5) as f32;
+    let pulse = if t.playing {
+        ((now * 6.0).sin() * 0.5 + 0.5) as f32
+    } else {
+        0.0
+    };
     let selected = app.selection.single_member();
     let mut labels = Vec::new();
     for (i, m) in d.members.iter().enumerate() {
@@ -1120,9 +1130,6 @@ fn test(p: &egui::Painter, app: &mut App, ui: &Ui) {
                 PASS,
             );
         }
-    }
-    if t.playing || a.first_failure.is_some() {
-        ui.ctx().request_repaint();
     }
 }
 

@@ -4,9 +4,14 @@ mod charts;
 mod panels;
 mod store;
 mod theme;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ui_tests;
 mod view;
 
 use app::App;
+
+#[cfg(not(target_arch = "wasm32"))]
+const MIN_SIZE: [f32; 2] = [980.0, 620.0];
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
@@ -18,7 +23,7 @@ fn main() -> eframe::Result<()> {
                 .with_title("臨界 Critical")
                 .with_app_id("critical")
                 .with_inner_size([1360.0, 840.0])
-                .with_min_inner_size([980.0, 620.0]),
+                .with_min_inner_size(MIN_SIZE),
             persistence_path: store::persistence_path(),
             ..Default::default()
         },

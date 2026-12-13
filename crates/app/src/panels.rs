@@ -225,7 +225,7 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
             star_text(app.store.stars(current))
         );
         let mut chosen = None;
-        egui::ComboBox::from_id_salt("site")
+        let _ = egui::ComboBox::from_id_salt("site")
             .selected_text(label)
             .width(170.0)
             .show_ui(ui, |ui| {
@@ -242,7 +242,9 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
                         chosen = Some(id);
                     }
                 }
-            });
+            })
+            .response
+            .accessible_name("場地");
         if let Some(id) = chosen {
             app.switch_site(id);
         }
@@ -463,7 +465,9 @@ fn tools(app: &mut App, ui: &mut Ui) {
             }
         });
         let slider = egui::Slider::new(&mut idx, 0..=SIZES_MM.len() - 1).show_value(false);
-        ui.add_sized(vec2(ui.available_width(), 20.0), slider);
+        let _ = ui
+            .add_sized(vec2(ui.available_width(), 20.0), slider)
+            .accessible_name("斷面尺寸");
         stock.section = Section::new(stock.section.shape, SIZES_MM[idx]).unwrap_or(stock.section);
         let sec = stock.section;
         ui.label(
@@ -487,7 +491,12 @@ fn tools(app: &mut App, ui: &mut Ui) {
     if design {
         ui.checkbox(&mut app.show_ratios, "用顏色顯示應力比")
             .on_hover_text("藍＝拉、紅＝壓，越深越接近容許值；✕ 是超載");
-        ui.checkbox(&mut app.show_mechanism, "不穩定時播放垮掉的樣子");
+        if ui
+            .checkbox(&mut app.show_mechanism, "不穩定時播放垮掉的樣子")
+            .changed()
+        {
+            app.mechanism_since = app.now;
+        }
     } else if let Some(t) = &mut app.test {
         ui.checkbox(&mut t.show_values, "顯示桿件內力與支承反力");
     }
@@ -924,7 +933,9 @@ fn test_bar(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("卡車").color(MUTED));
         ui.add_enabled_ui(!collapsing, |ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 420.0).max(120.0);
-            ui.add(egui::Slider::new(&mut front, 0.0..=limit.max(0.01)).show_value(false));
+            let _ = ui
+                .add(egui::Slider::new(&mut front, 0.0..=limit.max(0.01)).show_value(false))
+                .accessible_name("卡車位置");
         });
         ui.label(RichText::new(format!("{front:5.1} m")).font(theme::mono(12.5)));
         ui.separator();
@@ -934,7 +945,9 @@ fn test_bar(app: &mut App, ui: &mut Ui) {
         ui.separator();
         ui.label(RichText::new("變形放大").color(MUTED));
         ui.spacing_mut().slider_width = 80.0;
-        ui.add(egui::Slider::new(&mut ex, 0.0..=(auto * 3.0).max(1.0)).show_value(false));
+        let _ = ui
+            .add(egui::Slider::new(&mut ex, 0.0..=(auto * 3.0).max(1.0)).show_value(false))
+            .accessible_name("變形放大");
         ui.label(RichText::new(format!("×{ex:.0}")).font(theme::mono(12.0)));
     });
     if restart {
@@ -1117,11 +1130,13 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 RichText::new("貼上別人給你的連結；會取代目前場地的設計，可以用復原找回。")
                     .color(MUTED),
             );
-            ui.add(
-                egui::TextEdit::multiline(&mut text)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
+            let _ = ui
+                .add(
+                    egui::TextEdit::multiline(&mut text)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                )
+                .accessible_name("分享連結或代碼");
             if let Some(err) = &app.dialogs.import_error {
                 ui.label(RichText::new(format!("✕ {err}")).color(COMPRESSION));
             }
@@ -1155,12 +1170,14 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
                 .color(MUTED),
             );
             let mut shown = url.clone();
-            ui.add(
-                egui::TextEdit::multiline(&mut shown)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .font(egui::TextStyle::Monospace),
-            );
+            let _ = ui
+                .add(
+                    egui::TextEdit::multiline(&mut shown)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                )
+                .accessible_name("分享連結");
             ui.horizontal(|ui| {
                 if ui.button("再複製一次").clicked() {
                     ui.ctx().copy_text(url.clone());

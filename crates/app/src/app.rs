@@ -172,6 +172,7 @@ pub struct App {
     pub test: Option<TestRun>,
     pub store: Store,
     pub show_mechanism: bool,
+    pub mechanism_since: f64,
     pub show_ratios: bool,
     pub dialogs: Dialogs,
     pub dirty_store: bool,
@@ -221,6 +222,7 @@ impl App {
             test: None,
             store,
             show_mechanism: true,
+            mechanism_since: 0.0,
             show_ratios: false,
             dialogs: Dialogs::default(),
             dirty_store: false,
@@ -241,6 +243,7 @@ impl App {
         self.cost = Cost::of(&self.design, &self.site);
         self.store.set_draft(&self.design);
         self.dirty_store = true;
+        self.mechanism_since = self.now;
     }
 
     pub fn commit(&mut self, before: Design) {

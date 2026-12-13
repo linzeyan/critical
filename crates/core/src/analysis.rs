@@ -259,22 +259,47 @@ impl Analysis {
         };
 
         let positions = truck_positions(site);
-        let dead = dead_loads(design, site, &[], true);
         let m = design.members.len();
-        let mut forces = vec![0.0; positions.len() * m];
-        let mut disp = vec![Point::default(); positions.len() * joints];
+        let deck = site.deck_count();
+        let respond = |loads: &[Point]| {
+            let u = lu.solve(&model.load_vector(loads));
+            let mut n = vec![0.0; m];
+            for e in &model.elements {
+                n[e.index] = model.axial(&u, e);
+            }
+            let d: Vec<Point> = (0..joints).map(|j| model.displacement(&u, j)).collect();
+            (n, d)
+        };
+        let dead = respond(&dead_loads(design, site, &[], true));
+        let unit: Vec<(Vec<f64>, Vec<Point>)> = (0..deck)
+            .map(|k| {
+                let mut loads = vec![Point::default(); joints];
+                loads[k].y = 1.0;
+                respond(&loads)
+            })
+            .collect();
+        let mut forces = Vec::with_capacity(positions.len() * m);
+        let mut disp = Vec::with_capacity(positions.len() * joints);
+        let mut truck = vec![Point::default(); deck];
         let mut first_failure = None;
         for (pi, &front) in positions.iter().enumerate() {
-            let mut loads = dead.clone();
-            add_truck(&mut loads, site, front, true);
-            let u = lu.solve(&model.load_vector(&loads));
-            for j in 0..joints {
-                disp[pi * joints + j] = model.displacement(&u, j);
+            truck.fill(Point::default());
+            add_truck(&mut truck, site, front, true);
+            let mut n = dead.0.clone();
+            let mut d = dead.1.clone();
+            for (k, w) in truck.iter().enumerate().filter(|(_, w)| w.y != 0.0) {
+                for (a, b) in n.iter_mut().zip(&unit[k].0) {
+                    *a += w.y * b;
+                }
+                for (a, b) in d.iter_mut().zip(&unit[k].1) {
+                    *a = *a + b.scale(w.y);
+                }
             }
+            forces.extend_from_slice(&n);
+            disp.extend_from_slice(&d);
             let mut failed = false;
             for e in &model.elements {
-                let n = model.axial(&u, e);
-                forces[pi * m + e.index] = n;
+                let n = n[e.index];
                 let r = &mut members[e.index];
                 let ratio = if n >= 0.0 {
                     r.max_tension = r.max_tension.max(n);
@@ -465,6 +490,45 @@ mod tests {
             out[e.index] = model.axial(&u, e);
         }
         out
+    }
+
+    #[test]
+    fn moving_load_by_superposition_matches_a_direct_solve_at_every_position() {
+        for id in [
+            SiteId::Valley,
+            SiteId::TwoSpan,
+            SiteId::Arch,
+            SiteId::Stayed,
+        ] {
+            let site = id.site();
+            let design = crate::reference::reference(id);
+            let a = Analysis::run(&design, &site);
+            assert!(a.is_stable(), "{id:?}");
+            let scale = a.max_abs_force();
+            for (pi, &front) in a.positions.iter().enumerate() {
+                let mut loads = dead_loads(&design, &site, &[], true);
+                add_truck(&mut loads, &site, front, true);
+                let direct = solve_once(&design, &site, &loads);
+                for (i, n) in direct.iter().enumerate() {
+                    let got = a.force(i, pi);
+                    assert!(
+                        (got - n).abs() <= 1e-9 * scale,
+                        "{id:?} member {i} at {front} m: {got} vs {n}"
+                    );
+                }
+                let model = Model::build(&design, &site, &[]);
+                let lu = Lu::factor(model.stiffness(), model.n).unwrap();
+                let u = lu.solve(&model.load_vector(&loads));
+                for j in 0..design.joints.len() {
+                    let want = model.displacement(&u, j);
+                    let got = a.displacement_at(j, front);
+                    assert!(
+                        got.dist(want) <= 1e-9 * a.peak_displacement(),
+                        "{id:?} joint {j} at {front} m"
+                    );
+                }
+            }
+        }
     }
 
     fn pratt(site: &Site, height: f64) -> Design {
@@ -709,5 +773,54 @@ mod tests {
         add_truck(&mut partial, &site, 2.0, false);
         let total: f64 = partial.iter().map(|p| -p.y).sum();
         assert!((total - 17.5).abs() < 1e-9, "only the front axle is on");
+    }
+
+    #[test]
+    #[ignore = "timing probe: cargo test --release -p critical-core analysis_cost_near_the_size_limit -- --ignored --nocapture"]
+    fn analysis_cost_near_the_size_limit() {
+        let site = SiteId::TwoSpan.site();
+        let mut d = Design::new(&site);
+        let stock = Stock::DEFAULT;
+        let mut rows: Vec<Vec<usize>> = vec![(0..site.deck_count()).collect()];
+        for level in 1..=5 {
+            let y = level as f64 * 1.5;
+            let below = rows.last().unwrap().clone();
+            let mut row = Vec::new();
+            for c in 0..=24 {
+                let j = d.add_joint(&site, Point::new(c as f64 * 2.0, y)).unwrap();
+                let near = |k: usize| below[k.min(below.len() - 1)];
+                let (a, b) = if level == 1 {
+                    let k = (c / 2).min(below.len() - 2);
+                    (below[k], below[k + 1])
+                } else {
+                    (near(c), if c == 0 { near(1) } else { near(c - 1) })
+                };
+                d.add_member(j, a, stock).unwrap();
+                d.add_member(j, b, stock).unwrap();
+                row.push(j);
+            }
+            rows.push(row);
+        }
+        'extra: for row in &rows[1..] {
+            for w in row.windows(2) {
+                if d.add_member(w[0], w[1], stock).is_err() {
+                    break 'extra;
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let runs = 5;
+        let mut a = Analysis::run(&d, &site);
+        for _ in 1..runs {
+            a = Analysis::run(&d, &site);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        println!(
+            "joints {} members {} stable {} positions {}: {ms:.1} ms per Analysis::run",
+            d.joints.len(),
+            d.members.len(),
+            a.is_stable(),
+            a.positions.len()
+        );
     }
 }

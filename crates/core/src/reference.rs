@@ -185,6 +185,10 @@ mod tests {
             "weak {}",
             crate::share::link_fragment(&warren(&site, 3.0, weak))
         );
+        let mut unstable = warren(&site, 4.0, Stock::DEFAULT);
+        let diagonal = unstable.find_member(3, 9).unwrap();
+        unstable.remove_member(diagonal).unwrap();
+        println!("unstable {}", crate::share::link_fragment(&unstable));
     }
 
     #[test]
