@@ -1,0 +1,67 @@
+mod app;
+mod canvas;
+mod charts;
+mod panels;
+mod store;
+mod theme;
+mod view;
+
+use app::App;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> eframe::Result<()> {
+    let shared = std::env::args().nth(1);
+    eframe::run_native(
+        "critical",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("臨界 Critical")
+                .with_app_id("critical")
+                .with_inner_size([1360.0, 840.0])
+                .with_min_inner_size([980.0, 620.0]),
+            persistence_path: store::persistence_path(),
+            ..Default::default()
+        },
+        Box::new(|cc| Ok(Box::new(App::new(cc, shared)))),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use wasm_bindgen::JsCast as _;
+
+    let window = web_sys::window().expect("a browser window");
+    let hash = window.location().hash().unwrap_or_default();
+    let shared = hash.contains("d=").then_some(hash);
+    if shared.is_some()
+        && let Ok(history) = window.history()
+    {
+        let path = window.location().pathname().unwrap_or_default();
+        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+    }
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let document = web_sys::window().and_then(|w| w.document());
+        let Some(canvas) = document
+            .as_ref()
+            .and_then(|d| d.get_element_by_id("canvas"))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+        else {
+            web_sys::console::error_1(&"critical: no <canvas id=\"canvas\">".into());
+            return;
+        };
+        let result = eframe::WebRunner::new()
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|cc| Ok(Box::new(App::new(cc, shared)))),
+            )
+            .await;
+        if let Err(e) = result {
+            web_sys::console::error_1(&format!("critical: failed to start: {e:?}").into());
+        }
+        if let Some(el) = document.and_then(|d| d.get_element_by_id("loading")) {
+            el.remove();
+        }
+    });
+}
