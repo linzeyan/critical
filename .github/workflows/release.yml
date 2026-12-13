@@ -1,0 +1,215 @@
+name: release
+
+# A v* tag builds the downloads and publishes the release (make release VERSION=x.y.z).
+# Run workflow builds the same files as artifacts without publishing, to try them first.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: version and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            python3 -I -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "critical"))')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - run: make test
+
+  macos:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Import the Developer ID certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "SIGN_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
+      - name: Build and sign Critical.app
+        env:
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: bash scripts/bundle-macos.sh
+      - name: Notarize and staple
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          app=target/release/Critical.app
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" "${auth[@]}" --wait --timeout 30m \
+            --output-format json >"$RUNNER_TEMP/notary.json" || true
+          cat "$RUNNER_TEMP/notary.json"
+          read -r id status < <(python3 -I -c '
+          import json, sys
+          try:
+              r = json.load(open(sys.argv[1]))
+          except ValueError:
+              r = {}
+          print(r.get("id", "-"), r.get("status", "-"))' "$RUNNER_TEMP/notary.json")
+          if [ "$status" != Accepted ]; then
+            [ "$id" = - ] || xcrun notarytool log "$id" "${auth[@]}"
+            echo "::error::notarization ended as $status"
+            exit 1
+          fi
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          ditto -c -k --keepParent "$app" "Critical-$VERSION-macos-universal.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: Critical-*-macos-universal.zip
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked -p critical --target ${{ matrix.target }}
+      - run: cp "target/${{ matrix.target }}/release/critical.exe" "critical-$VERSION-windows-${{ matrix.arch }}.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+          path: critical-*-windows-${{ matrix.arch }}.exe
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: ubuntu-22.04
+            machine: x86_64
+            tool_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+            runtime_sha256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+          - arch: arm64
+            os: ubuntu-22.04-arm
+            machine: aarch64
+            tool_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+            runtime_sha256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p critical
+      - name: Package the AppImage
+        env:
+          TOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.machine }}.AppImage
+          RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${{ matrix.machine }}
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          ARCH: ${{ matrix.machine }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/appimagetool" "$TOOL_URL"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/runtime" "$RUNTIME_URL"
+          echo "${{ matrix.tool_sha256 }}  $RUNNER_TEMP/appimagetool" | sha256sum -c
+          echo "${{ matrix.runtime_sha256 }}  $RUNNER_TEMP/runtime" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          mkdir -p AppDir/usr/bin
+          cp target/release/critical AppDir/usr/bin/critical
+          cp packaging/linux/critical.desktop AppDir/critical.desktop
+          cp crates/app/assets/icon.png AppDir/critical.png
+          ln -s usr/bin/critical AppDir/AppRun
+          "$RUNNER_TEMP/appimagetool" --runtime-file "$RUNNER_TEMP/runtime" AppDir "Critical-$VERSION-linux-${{ matrix.arch }}.AppImage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: Critical-*-linux-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --notes "$(cat <<'EOF'
+          ## 下載
+
+          - **網頁版**：<https://linzeyan.github.io/critical/>，打開就能玩，不用下載。
+          - **macOS**（Apple Silicon 與 Intel 都能用）：下載 `-macos-universal.zip`，解壓縮後把 Critical.app 拖進「應用程式」。App 已經過 Apple 公證，可以直接打開。
+          - **Windows**：一般電腦下載 `-windows-x64.exe`，ARM 電腦下載 `-windows-arm64.exe`，直接執行，不用安裝。檔案沒有程式碼簽章，第一次執行時若出現「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」。
+          - **Linux**：x86_64 下載 `-linux-x64.AppImage`，ARM 下載 `-linux-arm64.AppImage`，`chmod +x` 後執行。
+
+          桌面版的存檔放在 `$XDG_DATA_HOME/critical`（預設 `~/.local/share/critical`）。
+          EOF
+          )"

@@ -29,3 +29,6 @@ eframe = { version = "0.38", default-features = false, features = ["wayland", "x
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0.12"

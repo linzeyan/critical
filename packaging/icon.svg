@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="plate">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+    <filter id="lift" x="-10%" y="-10%" width="120%" height="125%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="12"/>
+      <feComponentTransfer>
+        <feFuncA type="linear" slope="0.22"/>
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#lift)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="#e6efe1"/>
+  </g>
+  <g clip-path="url(#plate)" fill="none">
+    <path stroke="#d3e2cd" stroke-width="3" d="M141.2 100V924M182.4 100V924M223.6 100V924M264.8 100V924M347.2 100V924M388.4 100V924M429.6 100V924M470.8 100V924M553.2 100V924M594.4 100V924M635.6 100V924M676.8 100V924M759.2 100V924M800.4 100V924M841.6 100V924M882.8 100V924M100 141.2H924M100 182.4H924M100 223.6H924M100 264.8H924M100 347.2H924M100 388.4H924M100 429.6H924M100 470.8H924M100 553.2H924M100 594.4H924M100 635.6H924M100 676.8H924M100 759.2H924M100 800.4H924M100 841.6H924M100 882.8H924"/>
+    <path stroke="#b7cdb0" stroke-width="4" d="M306 100V924M512 100V924M718 100V924M100 306H924M100 512H924M100 718H924"/>
+  </g>
+  <g fill="#2a2e29">
+    <path d="M182.4 594.4l-38 58h76z"/>
+    <path d="M841.6 594.4l-38 58h76z"/>
+    <rect x="128" y="664" width="109" height="12" rx="6"/>
+    <rect x="787" y="664" width="109" height="12" rx="6"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <g stroke="#2457c5">
+      <path stroke-width="28" d="M182.4 594.4H347.2M676.8 594.4H841.6"/>
+      <path stroke-width="40" d="M347.2 594.4H676.8"/>
+      <path stroke-width="44" d="M264.8 388.4L347.2 594.4M759.2 388.4L676.8 594.4"/>
+      <path stroke-width="28" d="M429.6 388.4L512 594.4M594.4 388.4L512 594.4"/>
+    </g>
+    <g stroke="#c93a2b">
+      <path stroke-width="44" d="M182.4 594.4L264.8 388.4M841.6 594.4L759.2 388.4"/>
+      <path stroke-width="28" d="M347.2 594.4L429.6 388.4M676.8 594.4L594.4 388.4"/>
+      <path stroke-width="37" d="M264.8 388.4H429.6M594.4 388.4H759.2"/>
+      <path stroke-width="42" d="M429.6 388.4H594.4"/>
+    </g>
+  </g>
+  <g fill="#f2f6ef" stroke="#2a2e29" stroke-width="8">
+    <circle cx="182.4" cy="594.4" r="15"/>
+    <circle cx="347.2" cy="594.4" r="15"/>
+    <circle cx="512" cy="594.4" r="15"/>
+    <circle cx="676.8" cy="594.4" r="15"/>
+    <circle cx="841.6" cy="594.4" r="15"/>
+    <circle cx="264.8" cy="388.4" r="15"/>
+    <circle cx="429.6" cy="388.4" r="15"/>
+    <circle cx="594.4" cy="388.4" r="15"/>
+    <circle cx="759.2" cy="388.4" r="15"/>
+  </g>
+</svg>

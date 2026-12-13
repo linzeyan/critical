@@ -14,7 +14,7 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS ?= 16
 LINT_RUST := 1.100
 
 .DEFAULT_GOAL := help
-.PHONY: help setup build run test lint fmt check clean release web serve site fonts links shots explore
+.PHONY: help setup build run test lint fmt check clean release bundle icons web serve site fonts links shots explore
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -74,6 +74,12 @@ shots: web links ## Screenshot the web bundle into build/shots (docs/scripts/sho
 explore: ## Print reference and best auto-sized costs per site (star thresholds)
 	cargo test --release -p critical-core explore_costs -- --ignored --nocapture
 
-release: check ## Shipping desktop build; needs VERSION=x.y.z
+release: check ## Tag VERSION=x.y.z and push it; CI builds and publishes the downloads
 	@test -n "$(VERSION)" || { echo "VERSION is required: make release VERSION=x.y.z" >&2; exit 2; }
-	cargo build --release -p critical
+	/opt/homebrew/bin/bash scripts/release.sh "$(VERSION)"
+
+bundle: ## Build target/release/Critical.app, universal (SIGN_IDENTITY=... to sign)
+	/opt/homebrew/bin/bash scripts/bundle-macos.sh </dev/null
+
+icons: ## Regenerate the app icons from packaging/icon.svg and the favicon
+	/opt/homebrew/bin/bash scripts/make-icons.sh </dev/null

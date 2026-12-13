@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod canvas;
 mod charts;
@@ -14,6 +16,15 @@ use app::App;
 const MIN_SIZE: [f32; 2] = [980.0, 620.0];
 
 #[cfg(not(target_arch = "wasm32"))]
+fn icon() -> egui::IconData {
+    #[cfg(target_os = "macos")]
+    let png = include_bytes!("../assets/icon-mac.png").as_slice();
+    #[cfg(not(target_os = "macos"))]
+    let png = include_bytes!("../assets/icon.png").as_slice();
+    eframe::icon_data::from_png_bytes(png).expect("the embedded icon is a PNG")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let shared = std::env::args().nth(1);
     eframe::run_native(
@@ -22,6 +33,7 @@ fn main() -> eframe::Result<()> {
             viewport: egui::ViewportBuilder::default()
                 .with_title("臨界 Critical")
                 .with_app_id("critical")
+                .with_icon(icon())
                 .with_inner_size([1360.0, 840.0])
                 .with_min_inner_size(MIN_SIZE),
             persistence_path: store::persistence_path(),
@@ -69,4 +81,14 @@ fn main() {
             el.remove();
         }
     });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    #[test]
+    fn the_window_icon_decodes_so_the_app_can_start() {
+        let icon = super::icon();
+        assert!(icon.width >= 256 && icon.width == icon.height);
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+    }
 }

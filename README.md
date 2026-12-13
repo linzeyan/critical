@@ -29,7 +29,15 @@
 
 ## 桌面版
 
-目前沒有打包好的安裝檔，從原始碼執行：
+到 [Releases](https://github.com/linzeyan/critical/releases/latest) 下載，免安裝：
+
+| 平台 | 檔案 | 怎麼開 |
+|---|---|---|
+| macOS（Apple Silicon、Intel） | `Critical-<版本>-macos-universal.zip` | 解壓縮後把 Critical.app 拖進「應用程式」；已通過 Apple 公證 |
+| Windows | `critical-<版本>-windows-x64.exe`，ARM 電腦用 `-arm64.exe` | 直接執行。檔案沒有程式碼簽章，出現「Windows 已保護您的電腦」時按「其他資訊」→「仍要執行」 |
+| Linux | `Critical-<版本>-linux-x64.AppImage`，ARM 用 `-arm64.AppImage` | `chmod +x` 後執行 |
+
+也可以從原始碼執行：
 
 ```sh
 git clone https://github.com/linzeyan/critical.git

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Critical
+Name[zh_TW]=臨界 Critical
+Comment=Design a truss bridge, then drive a truck over it
+Comment[zh_TW]=設計一座桁架橋，再讓卡車開過去
+Exec=critical
+Icon=critical
+Categories=Education;Science;Engineering;
+Terminal=false
+StartupWMClass=critical
