@@ -207,7 +207,7 @@ jobs:
 
           - **網頁版**：<https://linzeyan.github.io/critical/>，打開就能玩，不用下載。
           - **macOS**（Apple Silicon 與 Intel 都能用）：下載 `-macos-universal.zip`，解壓縮後把 Critical.app 拖進「應用程式」。App 已經過 Apple 公證，可以直接打開。
-          - **Windows**：一般電腦下載 `-windows-x64.exe`，ARM 電腦下載 `-windows-arm64.exe`，直接執行，不用安裝。檔案沒有程式碼簽章，第一次執行時若出現「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」。
+          - **Windows**：一般電腦下載 `-windows-x64.exe`，ARM 電腦下載 `-windows-arm64.exe`，直接執行，不用安裝。檔案沒有程式碼簽章，第一次執行時若出現「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」。需要支援 OpenGL 2.0 的顯示卡驅動：在虛擬機、遠端桌面或沒有顯示卡驅動的電腦上，程式會直接結束、不會開出視窗，請改用網頁版。
           - **Linux**：x86_64 下載 `-linux-x64.AppImage`，ARM 下載 `-linux-arm64.AppImage`，`chmod +x` 後執行。
 
           桌面版的存檔放在 `$XDG_DATA_HOME/critical`（預設 `~/.local/share/critical`）。

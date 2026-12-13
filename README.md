@@ -34,7 +34,7 @@
 | 平台 | 檔案 | 怎麼開 |
 |---|---|---|
 | macOS（Apple Silicon、Intel） | `Critical-<版本>-macos-universal.zip` | 解壓縮後把 Critical.app 拖進「應用程式」；已通過 Apple 公證 |
-| Windows | `critical-<版本>-windows-x64.exe`，ARM 電腦用 `-arm64.exe` | 直接執行。檔案沒有程式碼簽章，出現「Windows 已保護您的電腦」時按「其他資訊」→「仍要執行」 |
+| Windows | `critical-<版本>-windows-x64.exe`，ARM 電腦用 `-arm64.exe` | 直接執行。檔案沒有程式碼簽章，出現「Windows 已保護您的電腦」時按「其他資訊」→「仍要執行」。需要支援 OpenGL 2.0 的顯示卡驅動：虛擬機、遠端桌面或沒有顯示卡驅動的電腦打不開，請改用網頁版 |
 | Linux | `Critical-<版本>-linux-x64.AppImage`，ARM 用 `-arm64.AppImage` | `chmod +x` 後執行 |
 
 也可以從原始碼執行：
