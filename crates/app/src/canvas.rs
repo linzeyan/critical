@@ -1,7 +1,9 @@
 use critical_core::analysis::{AXLES, TRUCK_LENGTH};
 use critical_core::geom::segment_distance;
 use critical_core::site::PANEL;
-use critical_core::{FixedKind, MaterialId, Point, Shape, Stability, Support};
+use critical_core::{
+    Collapse, Design, FixedKind, MaterialId, Point, Shape, Site, Stability, Support,
+};
 use egui::{
     Align2, Color32, PointerButton, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
     epaint::PathShape, pos2, vec2,
@@ -27,8 +29,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     navigate(app, ui, &response);
-    if app.mode == Mode::Design {
-        interact(app, ui, &response);
+    match app.mode {
+        Mode::Design => interact(app, ui, &response),
+        Mode::Demolish => crate::demolish::interact(app, ui, &response),
+        Mode::Test => {}
     }
 
     let painter = ui.painter_at(rect);
@@ -37,12 +41,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     match app.mode {
         Mode::Design => design(&painter, app, ui, &response),
         Mode::Test => test(&painter, app, ui),
+        Mode::Demolish => crate::demolish::draw(&painter, app, ui, &response),
     }
     toast(&painter, app, rect);
     if response.hovered() {
         let cursor = match (app.mode, app.tool, &app.drag) {
             (_, _, Some(Drag::Pan)) => egui::CursorIcon::Grabbing,
             (Mode::Design, Tool::Joint | Tool::Member, _) => egui::CursorIcon::Crosshair,
+            (Mode::Demolish, _, _) if crate::demolish::hovering_member(app, &response) => {
+                egui::CursorIcon::PointingHand
+            }
             _ => egui::CursorIcon::Default,
         };
         ui.ctx().set_cursor_icon(cursor);
@@ -101,14 +109,18 @@ pub fn hit_joint(app: &App, cam: &Camera, at: Pos2) -> Option<usize> {
 }
 
 pub fn hit_member(app: &App, cam: &Camera, at: Pos2) -> Option<usize> {
+    member_at(&app.design, cam, at, MEMBER_HIT)
+}
+
+pub fn member_at(design: &Design, cam: &Camera, at: Pos2, reach: f32) -> Option<usize> {
     let p = Point::new(at.x as f64, at.y as f64);
-    app.design
+    design
         .members
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            let a = cam.to_screen(app.design.joints[m.a]);
-            let b = cam.to_screen(app.design.joints[m.b]);
+            let a = cam.to_screen(design.joints[m.a]);
+            let b = cam.to_screen(design.joints[m.b]);
             let d = segment_distance(
                 p,
                 Point::new(a.x as f64, a.y as f64),
@@ -116,7 +128,7 @@ pub fn hit_member(app: &App, cam: &Camera, at: Pos2) -> Option<usize> {
             );
             (i, d as f32)
         })
-        .filter(|(_, d)| *d <= MEMBER_HIT)
+        .filter(|(_, d)| *d <= reach)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
 }
@@ -646,7 +658,7 @@ fn site(p: &egui::Painter, app: &App) {
     p.galley(bg.min + vec2(5.0, 1.0), galley, GRAPHITE);
 }
 
-fn support_symbol(p: &egui::Painter, cam: &Camera, at: Point, support: Support) {
+pub fn support_symbol(p: &egui::Painter, cam: &Camera, at: Point, support: Support) {
     let c = cam.to_screen(at);
     let s = (cam.scale * 0.45).clamp(6.0, 16.0);
     let tri = vec![c, c + vec2(-s, s * 1.3), c + vec2(s, s * 1.3)];
@@ -694,14 +706,14 @@ pub fn member_width(size_mm: u16, scale: f32) -> f32 {
     ((1.2 + size_mm as f32 / 48.0) * (scale / 22.0).sqrt()).clamp(1.6, 16.0)
 }
 
-fn draw_member(p: &egui::Painter, a: Pos2, b: Pos2, width: f32, color: Color32, hollow: bool) {
+pub fn draw_member(p: &egui::Painter, a: Pos2, b: Pos2, width: f32, color: Color32, hollow: bool) {
     p.line_segment([a, b], Stroke::new(width, color));
     if hollow && width >= 4.5 {
         p.line_segment([a, b], Stroke::new(width - 2.6, PAPER));
     }
 }
 
-fn deck(p: &egui::Painter, cam: &Camera, joints: &[Point], deck_count: usize, cracked: bool) {
+pub fn deck(p: &egui::Painter, cam: &Camera, joints: &[Point], deck_count: usize, cracked: bool) {
     for i in 0..deck_count - 1 {
         let (a, b) = (joints[i], joints[i + 1]);
         let segs: Vec<(Point, Point)> = if cracked && a.dist(b) > PANEL * 1.08 {
@@ -729,7 +741,7 @@ fn deck(p: &egui::Painter, cam: &Camera, joints: &[Point], deck_count: usize, cr
     }
 }
 
-fn joint_dot(p: &egui::Painter, c: Pos2, fixed: bool, scale: f32) {
+pub fn joint_dot(p: &egui::Painter, c: Pos2, fixed: bool, scale: f32) {
     let r = (scale * 0.2).clamp(3.5, 6.0);
     if fixed {
         p.circle(c, r, GRAPHITE, Stroke::new(1.2, GRAPHITE));
@@ -1006,6 +1018,46 @@ fn truck(
     }
 }
 
+pub fn wreck(p: &egui::Painter, cam: &Camera, site: &Site, d: &Design, c: &Collapse) {
+    let joints = c.joints();
+    let deck_count = site.deck_count();
+    let since = c.time();
+    for (i, m) in d.members.iter().enumerate() {
+        let a = cam.to_screen(joints[m.a]);
+        let b = cam.to_screen(joints[m.b]);
+        let w = member_width(m.stock.section.size_mm, cam.scale);
+        match c.broken_at(i) {
+            Some(at) => {
+                let age = (since - at) as f32;
+                if age < 0.6 {
+                    let fade = 1.0 - age / 0.6;
+                    let mid = a.lerp(b, 0.5);
+                    let spread = 6.0 + age * 40.0;
+                    let dir = (b - a).normalized();
+                    let col =
+                        Color32::from_rgba_unmultiplied(0xC9, 0x3A, 0x2B, (fade * 255.0) as u8);
+                    p.line_segment([a, mid - dir * spread], Stroke::new(w, col));
+                    p.line_segment([b, mid + dir * spread], Stroke::new(w, col));
+                    if age < 0.25 {
+                        p.circle_stroke(mid, 4.0 + age * 60.0, Stroke::new(2.0, col));
+                    }
+                }
+            }
+            None => draw_member(p, a, b, w, GRAPHITE, m.stock.section.shape == Shape::Tube),
+        }
+    }
+    for f in &site.fixed {
+        if let Some(s) = f.support {
+            support_symbol(p, cam, f.at, s);
+        }
+    }
+    for (j, q) in joints.iter().enumerate() {
+        if d.joint_degree(j) > 0 || j < deck_count {
+            joint_dot(p, cam.to_screen(*q), d.is_fixed(j), cam.scale);
+        }
+    }
+}
+
 fn test(p: &egui::Painter, app: &mut App, ui: &Ui) {
     let cam = app.camera;
     let Some(t) = &app.test else { return };
@@ -1020,41 +1072,7 @@ fn test(p: &egui::Painter, app: &mut App, ui: &Ui) {
         if t.stop_at.is_some() {
             truck(p, &cam, joints, deck_count, span, t.front);
         }
-        let since = c.time();
-        for (i, m) in d.members.iter().enumerate() {
-            let a = cam.to_screen(joints[m.a]);
-            let b = cam.to_screen(joints[m.b]);
-            let w = member_width(m.stock.section.size_mm, cam.scale);
-            match c.broken_at(i) {
-                Some(at) => {
-                    let age = (since - at) as f32;
-                    if age < 0.6 {
-                        let fade = 1.0 - age / 0.6;
-                        let mid = a.lerp(b, 0.5);
-                        let spread = 6.0 + age * 40.0;
-                        let dir = (b - a).normalized();
-                        let col =
-                            Color32::from_rgba_unmultiplied(0xC9, 0x3A, 0x2B, (fade * 255.0) as u8);
-                        p.line_segment([a, mid - dir * spread], Stroke::new(w, col));
-                        p.line_segment([b, mid + dir * spread], Stroke::new(w, col));
-                        if age < 0.25 {
-                            p.circle_stroke(mid, 4.0 + age * 60.0, Stroke::new(2.0, col));
-                        }
-                    }
-                }
-                None => draw_member(p, a, b, w, GRAPHITE, m.stock.section.shape == Shape::Tube),
-            }
-        }
-        for f in &app.site.fixed {
-            if let Some(s) = f.support {
-                support_symbol(p, &cam, f.at, s);
-            }
-        }
-        for (j, q) in joints.iter().enumerate() {
-            if d.joint_degree(j) > 0 || j < deck_count {
-                joint_dot(p, cam.to_screen(*q), d.is_fixed(j), cam.scale);
-            }
-        }
+        wreck(p, &cam, &app.site, d, c);
         if !c.finished() {
             ui.ctx().request_repaint();
         }

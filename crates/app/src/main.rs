@@ -3,6 +3,7 @@
 mod app;
 mod canvas;
 mod charts;
+mod demolish;
 mod panels;
 mod store;
 mod theme;

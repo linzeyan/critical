@@ -7,7 +7,7 @@ use egui::{
     ViewportCommand, ViewportId, pos2, vec2,
 };
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{self, Queryable};
 
 use crate::app::{App, Shared};
 use crate::store::{STORAGE_KEY, Store, star_text};
@@ -368,6 +368,109 @@ fn regression_fb20261213f_a_first_window_too_big_for_the_screen_is_maximized_onc
     assert!(
         !window(&mut h, OUTER, MONITOR),
         "a window that fits is left alone"
+    );
+}
+
+fn tap(h: &mut Harness<'static, App>, at: Point) {
+    let p = h.state().camera.to_screen(at);
+    h.hover_at(p);
+    h.step();
+    h.drag_at(p);
+    h.step();
+    h.drop_at(p);
+    h.step();
+}
+
+fn charge_member(h: &mut Harness<'static, App>, member: usize) {
+    let d = &h.state().demolition.as_ref().expect("in demolition").design;
+    let mid = crate::demolish::member_mid(d, member);
+    tap(h, mid);
+}
+
+fn detonate_and_wait(h: &mut Harness<'static, App>) -> bool {
+    h.get_by_label("引爆").click();
+    h.step();
+    let mut frames = 0;
+    loop {
+        let d = h.state().demolition.as_ref().unwrap();
+        if let Some(v) = d.blast.as_ref().and_then(|b| b.verdict.as_ref()) {
+            let achieved = v.achieved;
+            h.run();
+            return achieved;
+        }
+        h.step();
+        frames += 1;
+        assert!(frames < 2000, "the blast never settled");
+    }
+}
+
+#[test]
+fn charges_placed_on_the_creek_level_bring_it_down_and_the_fewest_points_are_saved() {
+    use critical_core::demolition::{Charge, Level};
+    let mut h = open(DESKTOP);
+    h.get_by_label("爆破").click();
+    h.run();
+    let level = Level::of(SiteId::Creek);
+    {
+        let d = h
+            .state()
+            .demolition
+            .as_ref()
+            .expect("the 爆破 button opens a level");
+        assert_eq!(
+            d.design,
+            level.design(),
+            "the level is the reference bridge"
+        );
+        assert_eq!(d.charge, Charge::Small);
+    }
+
+    charge_member(&mut h, 8);
+    assert_eq!(h.state().demolition.as_ref().unwrap().plan.len(), 1);
+    assert!(
+        !detonate_and_wait(&mut h),
+        "one small charge in mid-span leaves the end panels hanging"
+    );
+    h.get_by_label("沒有達成目標");
+    assert_eq!(h.state().store.demolition_best(SiteId::Creek), None);
+
+    h.query_all_by_label("清除炸藥")
+        .find(|n| !kittest::NodeT::accesskit_node(n).is_disabled())
+        .expect("the result card offers to clear the charges")
+        .click();
+    h.run();
+    let thick = {
+        let d = &h.state().demolition.as_ref().unwrap().design;
+        (0..d.members.len())
+            .find(|&m| !Charge::Small.cuts(&d.members[m].stock))
+            .unwrap()
+    };
+    charge_member(&mut h, thick);
+    assert!(
+        h.state().demolition.as_ref().unwrap().plan.is_empty(),
+        "a small charge is refused on a member it cannot cut"
+    );
+
+    charge_member(&mut h, 0);
+    charge_member(&mut h, 15);
+    let plan = h.state().demolition.as_ref().unwrap().plan.clone();
+    assert_eq!(plan.values().map(|c| c.points()).sum::<u32>(), level.par);
+    assert!(detonate_and_wait(&mut h), "the known two-point plan wins");
+    h.get_by_label("目標達成");
+    assert_eq!(
+        h.state().store.demolition_best(SiteId::Creek),
+        Some(level.par)
+    );
+    assert!(h.query_all_by_label("★★★").next().is_some());
+    h.try_run()
+        .expect("a settled blast keeps redrawing a bridge that is not moving");
+
+    h.get_by_label("← 回到設計").click();
+    h.run();
+    assert!(h.state().demolition.is_none());
+    assert!(
+        h.state().design.members.is_empty(),
+        "demolishing a level never touches the player's own design"
     );
 }
 

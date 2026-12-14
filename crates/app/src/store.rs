@@ -24,6 +24,8 @@ pub struct Store {
     pub tools_hidden: Option<bool>,
     #[serde(default)]
     pub inspector_hidden: Option<bool>,
+    #[serde(default)]
+    pub demolition: BTreeMap<String, u32>,
 }
 
 pub const NARROW_WIDTH: f32 = 760.0;
@@ -73,6 +75,18 @@ impl Store {
 
     pub fn stars(&self, site: SiteId) -> u8 {
         self.stars.get(site.key()).copied().unwrap_or(0)
+    }
+
+    pub fn record_demolition(&mut self, site: SiteId, points: u32) {
+        let best = self
+            .demolition
+            .entry(site.key().to_string())
+            .or_insert(points);
+        *best = (*best).min(points);
+    }
+
+    pub fn demolition_best(&self, site: SiteId) -> Option<u32> {
+        self.demolition.get(site.key()).copied()
     }
 
     pub fn save_as(&mut self, name: &str, design: &Design) {
@@ -128,6 +142,19 @@ mod tests {
         assert_eq!(back.saves.len(), 1);
         assert_eq!(back.stars(SiteId::Valley), 2);
         assert_eq!(back.best_cost["valley"], 150_000.0);
+    }
+
+    #[test]
+    fn demolition_keeps_the_fewest_points_and_old_saves_still_load() {
+        let old = r#"{"drafts":{},"saves":[],"stars":{"creek":2},"best_cost":{},"last_site":null}"#;
+        let mut store: Store = serde_json::from_str(old).expect("a save from v0.1.0 loads");
+        assert_eq!(store.stars(SiteId::Creek), 2);
+        assert_eq!(store.demolition_best(SiteId::Creek), None);
+        store.record_demolition(SiteId::Creek, 5);
+        store.record_demolition(SiteId::Creek, 3);
+        store.record_demolition(SiteId::Creek, 4);
+        let back: Store = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
+        assert_eq!(back.demolition_best(SiteId::Creek), Some(3));
     }
 
     #[test]

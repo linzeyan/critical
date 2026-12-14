@@ -5,6 +5,7 @@ use critical_core::{
 };
 use egui::Key;
 
+use crate::demolish::{Demolition, Target};
 use crate::store::Store;
 use crate::view::Camera;
 
@@ -51,6 +52,7 @@ impl Tool {
 pub enum Mode {
     Design,
     Test,
+    Demolish,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,6 +178,7 @@ pub struct App {
     pub pending: Option<Anchor>,
     pub toast: Option<Toast>,
     pub test: Option<TestRun>,
+    pub demolition: Option<Demolition>,
     pub store: Store,
     pub show_mechanism: bool,
     pub mechanism_since: f64,
@@ -232,6 +235,7 @@ impl App {
             pending: None,
             toast: None,
             test: None,
+            demolition: None,
             store,
             show_mechanism: true,
             mechanism_since: 0.0,
@@ -344,6 +348,10 @@ impl App {
         if id == self.site.id {
             return;
         }
+        let level = self
+            .demolition
+            .as_ref()
+            .is_some_and(|d| d.target == Target::Level);
         self.leave_test();
         self.store.set_draft(&self.design);
         self.site = id.site();
@@ -359,6 +367,9 @@ impl App {
         self.store.last_site = Some(id.key().to_string());
         self.needs_fit = true;
         self.refresh();
+        if level {
+            self.start_demolish(Target::Level);
+        }
     }
 
     pub fn load_design(&mut self, design: Design) {
@@ -501,6 +512,7 @@ impl App {
 
     pub fn leave_test(&mut self) {
         self.test = None;
+        self.demolition = None;
         self.mode = Mode::Design;
     }
 
@@ -509,6 +521,7 @@ impl App {
     }
 
     pub fn advance(&mut self, dt: f64) {
+        self.advance_demolition(dt);
         let Some(t) = &mut self.test else { return };
         if let Some(c) = &mut t.collapse {
             c.step(dt * t.speed.min(1.0));
