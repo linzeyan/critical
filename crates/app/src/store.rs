@@ -20,7 +20,13 @@ pub struct Store {
     pub stars: BTreeMap<String, u8>,
     pub best_cost: BTreeMap<String, f64>,
     pub last_site: Option<String>,
+    #[serde(default)]
+    pub tools_hidden: Option<bool>,
+    #[serde(default)]
+    pub inspector_hidden: Option<bool>,
 }
+
+pub const NARROW_WIDTH: f32 = 760.0;
 
 impl Store {
     pub fn load(storage: Option<&dyn eframe::Storage>) -> Store {
@@ -34,6 +40,14 @@ impl Store {
         if let Ok(text) = serde_json::to_string(self) {
             storage.set_string(STORAGE_KEY, text);
         }
+    }
+
+    pub fn tools_open(&self, width: f32) -> bool {
+        !self.tools_hidden.unwrap_or(width < NARROW_WIDTH)
+    }
+
+    pub fn inspector_open(&self, width: f32) -> bool {
+        !self.inspector_hidden.unwrap_or(width < NARROW_WIDTH)
     }
 
     pub fn draft(&self, site: SiteId) -> Option<Design> {

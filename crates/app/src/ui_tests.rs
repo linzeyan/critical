@@ -397,3 +397,185 @@ fn a_window_from_an_earlier_run_is_left_at_the_size_it_was_saved() {
     h.run();
     assert!(!window(&mut h, OUTER, LAPTOP));
 }
+
+fn canvas_width(h: &Harness<'static, App>) -> f32 {
+    h.state().camera.rect.width()
+}
+
+#[test]
+fn collapsing_a_side_panel_gives_its_width_to_the_canvas_and_expanding_takes_it_back() {
+    let mut h = open(DESKTOP);
+    let full = canvas_width(&h);
+    assert!(h.query_by_label("工具").is_some());
+
+    h.get_by_label("收合工具列").click();
+    h.run();
+    assert!(h.query_by_label("工具").is_none(), "the tools are gone");
+    assert!((canvas_width(&h) - full - 212.0).abs() < 1.0);
+    assert!(h.query_by_label("收合工具列").is_none());
+    assert!(
+        h.query_by_label("展開工具列").is_some(),
+        "the way back stays in the top bar"
+    );
+
+    h.get_by_label("收合檢視器").click();
+    h.run();
+    assert!((canvas_width(&h) - full - 512.0).abs() < 1.0);
+    assert!(h.query_by_label("展開檢視器").is_some());
+
+    h.get_by_label("展開工具列").click();
+    h.get_by_label("展開檢視器").click();
+    h.run();
+    assert!((canvas_width(&h) - full).abs() < 1.0);
+    assert!(h.query_by_label("工具").is_some());
+}
+
+#[test]
+fn the_side_panels_fold_with_the_keyboard_and_in_test_mode_too() {
+    let mut h = open(DESKTOP);
+    let full = canvas_width(&h);
+    h.get_by_label("▶ 載重測試").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Num1);
+    h.key_press(egui::Key::Num2);
+    h.run_steps(2);
+    assert!((canvas_width(&h) - full - 512.0).abs() < 1.0);
+    assert!(h.state().test.is_some(), "folding does not leave the test");
+    h.key_press(egui::Key::Num1);
+    h.run_steps(2);
+    assert!((canvas_width(&h) - full - 300.0).abs() < 1.0);
+}
+
+#[test]
+fn the_view_is_refitted_so_the_bridge_uses_the_room_a_collapsed_panel_frees() {
+    let mut h = open(DESKTOP);
+    let before = h.state().camera.scale;
+    h.get_by_label("收合檢視器").click();
+    h.run();
+    h.get_by_label("收合工具列").click();
+    h.run();
+    assert!(h.state().camera.scale > before);
+}
+
+#[test]
+fn which_panels_are_folded_is_saved_and_an_older_save_without_it_still_loads() {
+    let mut h = open(DESKTOP);
+    h.get_by_label("收合工具列").click();
+    h.run();
+    assert!(h.state().dirty_store, "the change is queued for saving");
+    let text = serde_json::to_string(&h.state().store).unwrap();
+    let back: Store = serde_json::from_str(&text).unwrap();
+    assert!(!back.tools_open(DESKTOP[0]));
+    assert!(back.inspector_open(DESKTOP[0]));
+
+    let old = r#"{"drafts":{},"saves":[],"stars":{"creek":2},"best_cost":{},"last_site":null}"#;
+    let kept: Store = serde_json::from_str(old).expect("a save from before the panels folded");
+    assert_eq!(kept.stars(SiteId::Creek), 2);
+}
+
+#[test]
+fn a_narrow_window_starts_with_both_panels_folded_until_the_player_chooses() {
+    let mut h = open([700.0, 640.0]);
+    assert!(h.query_by_label("展開工具列").is_some());
+    assert!(h.query_by_label("展開檢視器").is_some());
+    assert!(canvas_width(&h) > 600.0, "the canvas gets the screen");
+    h.get_by_label("展開工具列").click();
+    h.run();
+    assert!(h.query_by_label("收合工具列").is_some());
+    assert!(h.query_by_label("展開檢視器").is_some());
+
+    let wide = open(DESKTOP);
+    assert!(wide.query_by_label("收合工具列").is_some());
+    assert!(wide.query_by_label("收合檢視器").is_some());
+}
+
+const PHONES: [f32; 3] = [360.0, 390.0, 430.0];
+
+fn rects_of(h: &Harness<'static, App>, labels: &[&str]) -> Vec<(String, Rect)> {
+    let mut out = Vec::new();
+    for &label in labels {
+        let found: Vec<Rect> = h.query_all_by_label(label).map(|n| n.rect()).collect();
+        assert!(!found.is_empty(), "{label} is not on the screen");
+        out.extend(found.into_iter().map(|r| (label.to_string(), r)));
+    }
+    out
+}
+
+fn assert_reachable(rects: &[(String, Rect)], size: [f32; 2]) {
+    let screen = Rect::from_min_size(Pos2::ZERO, size.into());
+    for (label, r) in rects {
+        assert!(
+            screen.contains_rect(*r),
+            "{label} at {r:?} is cut off at {size:?}"
+        );
+    }
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        for (b, rb) in &rects[i + 1..] {
+            assert!(
+                !ra.intersects(*rb),
+                "{a} {ra:?} overlaps {b} {rb:?} at {size:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn on_a_phone_every_top_bar_control_is_on_screen_apart_and_the_fold_toggles_are_touchable() {
+    for w in PHONES {
+        let size = [w, 780.0];
+        let mut h = open(size);
+        let design = [
+            "展開工具列",
+            "展開檢視器",
+            "臨界",
+            "場地",
+            "檔案",
+            "復原",
+            "重做",
+            "▶ 載重測試",
+        ];
+        assert_reachable(&rects_of(&h, &design), size);
+        for toggle in ["展開工具列", "展開檢視器"] {
+            let r = h.get_by_label(toggle).rect();
+            assert!(r.width() >= 40.0 && r.height() >= 32.0, "{toggle} is {r:?}");
+        }
+        h.get_by_label("▶ 載重測試").click();
+        h.run_steps(3);
+        let test = [
+            "展開工具列",
+            "展開檢視器",
+            "臨界",
+            "場地",
+            "檔案",
+            "← 回到設計",
+        ];
+        assert_reachable(&rects_of(&h, &test), size);
+    }
+}
+
+#[test]
+fn on_a_phone_the_status_bar_and_the_test_controls_fit_without_overlap() {
+    for w in PHONES {
+        let size = [w, 780.0];
+        let mut h = open(size);
+        h.state_mut().load_design(reference(SiteId::Creek));
+        h.run();
+        let mut stable: Vec<(String, Rect)> = Vec::new();
+        for part in ["✓ 結構穩定", "桿件", "節點", "最大應力比"] {
+            let found: Vec<_> = h.query_all_by_label_contains(part).collect();
+            assert!(!found.is_empty(), "{part} is not on the status bar");
+            stable.extend(found.into_iter().map(|n| (part.to_string(), n.rect())));
+        }
+        assert_reachable(&stable, size);
+        let mut h = open(size);
+        let status = ["▲ 結構不穩定", "桿件 0", "節點 7"];
+        assert_reachable(&rects_of(&h, &status), size);
+
+        h.get_by_label("▶ 載重測試").click();
+        h.run_steps(3);
+        let controls = ["重來", "0.5×", "1×", "2×", "卡車位置", "變形放大"];
+        let mut all = rects_of(&h, &controls);
+        all.extend(rects_of(&h, &["‖暫停"]));
+        assert_reachable(&all, size);
+    }
+}
