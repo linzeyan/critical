@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "critical"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "critical-core",
  "eframe",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "critical-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde",
