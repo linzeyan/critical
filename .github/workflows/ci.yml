@@ -27,3 +27,22 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: make test
+
+  docker:
+    name: docker image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose build
+      - run: PORT=8080 docker compose up -d --wait
+      - name: serve the page and the wasm
+        run: |
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o index.html http://127.0.0.1:8080/
+          wasm=$(sed -n 's/.*href="\.\/\([^"]*\.wasm\)".*/\1/p' index.html | head -1)
+          test -n "$wasm"
+          got=$(curl -fsS -o /dev/null -w '%{http_code} %{content_type} %{size_download}' "http://127.0.0.1:8080/$wasm")
+          echo "$wasm: $got"
+          [[ $got == "200 application/wasm "* ]]
+      - if: always()
+        run: docker compose logs && docker compose down

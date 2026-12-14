@@ -1,0 +1,6 @@
+.git
+.claude
+docs
+target
+build
+crates/app/dist
