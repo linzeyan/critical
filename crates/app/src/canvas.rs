@@ -14,7 +14,7 @@ use crate::theme::{self, *};
 use crate::view::Camera;
 
 const JOINT_HIT: f32 = 11.0;
-pub const MEMBER_HIT: f32 = 7.0;
+const MEMBER_HIT: f32 = 7.0;
 const SLAB: f64 = 0.3;
 const HIGHLIGHT: Color32 = Color32::from_rgba_premultiplied(0xC9, 0xB5, 0x2A, 0xB4);
 const MECHANISM_PLAY: f64 = 2.5 * std::f64::consts::PI / 2.4;
@@ -109,10 +109,10 @@ pub fn hit_joint(app: &App, cam: &Camera, at: Pos2) -> Option<usize> {
 }
 
 pub fn hit_member(app: &App, cam: &Camera, at: Pos2) -> Option<usize> {
-    member_at(&app.design, cam, at)
+    member_at(&app.design, cam, at, MEMBER_HIT)
 }
 
-pub fn member_at(design: &Design, cam: &Camera, at: Pos2) -> Option<usize> {
+pub fn member_at(design: &Design, cam: &Camera, at: Pos2, reach: f32) -> Option<usize> {
     let p = Point::new(at.x as f64, at.y as f64);
     design
         .members
@@ -128,7 +128,7 @@ pub fn member_at(design: &Design, cam: &Camera, at: Pos2) -> Option<usize> {
             );
             (i, d as f32)
         })
-        .filter(|(_, d)| *d <= MEMBER_HIT)
+        .filter(|(_, d)| *d <= reach)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
 }

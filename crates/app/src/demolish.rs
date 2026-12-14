@@ -1,5 +1,5 @@
 use critical_core::demolition::{self, Charge, FALL_DROP, Goal, Level, Plan, STEP, Verdict};
-use critical_core::{Collapse, Design, Point, Shape};
+use critical_core::{Collapse, Design, Point, Shape, SiteId};
 use egui::{
     Align, Align2, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Stroke, Ui, pos2,
     vec2,
@@ -10,6 +10,8 @@ use crate::canvas;
 use crate::store::star_text;
 use crate::theme::{self, *};
 use crate::view::Camera;
+
+const PICK: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -126,7 +128,11 @@ impl App {
         let Some(d) = &mut self.demolition else {
             return;
         };
-        if !d.armed() || d.plan.is_empty() {
+        if !d.armed() {
+            return;
+        }
+        if d.plan.is_empty() {
+            self.toast("先點桿件放炸藥，再按引爆", ToastKind::Info);
             return;
         }
         d.blast = Some(Blast {
@@ -177,11 +183,10 @@ impl App {
     }
 }
 
-pub fn level_stars(app: &App) -> u8 {
-    let level = Level::of(app.site.id);
+pub fn stars_at(app: &App, id: SiteId) -> u8 {
     app.store
-        .demolition_best(app.site.id)
-        .map_or(0, |p| level.stars(p, true))
+        .demolition_best(id)
+        .map_or(0, |p| Level::of(id).stars(p, true))
 }
 
 pub fn member_mid(design: &Design, member: usize) -> Point {
@@ -197,7 +202,7 @@ pub fn interact(app: &mut App, ui: &Ui, response: &Response) {
     }
     let hit = response
         .interact_pointer_pos()
-        .and_then(|at| canvas::member_at(&d.design, &app.camera, at));
+        .and_then(|at| canvas::member_at(&d.design, &app.camera, at, PICK));
     let Some(m) = hit else { return };
     if response.clicked_by(egui::PointerButton::Primary) && !space {
         app.place_charge(m);
@@ -215,7 +220,7 @@ pub fn hovering_member(app: &App, response: &Response) -> bool {
     d.armed()
         && response
             .hover_pos()
-            .and_then(|at| canvas::member_at(&d.design, &app.camera, at))
+            .and_then(|at| canvas::member_at(&d.design, &app.camera, at, PICK))
             .is_some()
 }
 
@@ -238,7 +243,7 @@ pub fn draw(p: &egui::Painter, app: &App, ui: &Ui, response: &Response) {
     canvas::deck(p, &cam, &d.design.joints, deck_count, false);
     let hover = response
         .hover_pos()
-        .and_then(|at| canvas::member_at(&d.design, &cam, at));
+        .and_then(|at| canvas::member_at(&d.design, &cam, at, PICK));
     for (i, m) in d.design.members.iter().enumerate() {
         let a = cam.to_screen(d.design.joints[m.a]);
         let b = cam.to_screen(d.design.joints[m.b]);
@@ -296,9 +301,9 @@ pub fn draw(p: &egui::Painter, app: &App, ui: &Ui, response: &Response) {
 
 fn charge_badge(p: &egui::Painter, c: Pos2, charge: Charge) {
     let r = match charge {
-        Charge::Small => 8.0,
-        Charge::Medium => 9.5,
-        Charge::Large => 11.0,
+        Charge::Small => 9.0,
+        Charge::Medium => 10.5,
+        Charge::Large => 12.0,
     };
     p.circle(c, r + 2.0, Color32::WHITE, Stroke::NONE);
     p.circle(c, r, MARKING, Stroke::new(1.2, GRAPHITE));
@@ -431,8 +436,7 @@ pub fn tools(app: &mut App, ui: &mut Ui) {
     ui.separator();
     section_title(ui, "已放的炸藥");
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{count} 處")).font(theme::mono_bold(15.0)));
-        ui.label(RichText::new(format!("共 {points} 點")).font(theme::mono_bold(15.0)));
+        ui.label(RichText::new(format!("{count} 處，共 {points} 點")).font(theme::bold(15.0)));
     });
     let mut clear = false;
     if ui
@@ -521,7 +525,7 @@ fn kv(ui: &mut Ui, key: &str, value: String) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(key).color(GRAPHITE_SOFT));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(value).font(theme::mono(12.5)));
+            ui.label(RichText::new(value));
         });
     });
 }
@@ -539,7 +543,7 @@ pub fn bar(app: &mut App, ui: &mut Ui) {
             Some(b) if b.verdict.is_none() => "引爆中…".to_string(),
             Some(b) => format!("引爆完成，用了 {} 點", b.points),
         };
-        ui.label(RichText::new(state).font(theme::mono(12.0)));
+        ui.label(RichText::new(state));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let hint = if d.armed() {
                 "點桿件放炸藥　[ ] 換大小　Esc 回到設計"
@@ -590,7 +594,7 @@ pub fn result(app: &mut App, ui: &mut Ui) {
                             );
                             ui.label(
                                 RichText::new(format!("用了 {} 點炸藥", b.points))
-                                    .font(theme::mono_bold(15.0)),
+                                    .font(theme::bold(15.0)),
                             );
                             let next = match stars {
                                 3 => "最少點數。換一個場地挑戰看看".to_string(),

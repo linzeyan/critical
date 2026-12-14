@@ -164,6 +164,9 @@ fn shortcuts(app: &mut App, ui: &Ui) {
             if pressed(Key::T) || pressed(Key::Enter) {
                 app.start_test();
             }
+            if pressed(Key::D) {
+                app.start_demolish(crate::demolish::Target::Level);
+            }
         }
         Mode::Test => {
             if pressed(Key::Escape) {
@@ -237,11 +240,19 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
         ui.separator();
 
         let current = app.site.id;
+        let demolishing = app.mode == Mode::Demolish;
+        let stars_of = |id: SiteId| {
+            if demolishing {
+                crate::demolish::stars_at(app, id)
+            } else {
+                app.store.stars(id)
+            }
+        };
         let label = format!(
             "{} {}  {}",
             app.site.number,
             app.site.name,
-            star_text(app.store.stars(current))
+            star_text(stars_of(current))
         );
         let mut chosen = None;
         let _ = egui::ComboBox::from_id_salt("site")
@@ -254,7 +265,7 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
                         "{} {}  {}  · {} m",
                         s.number,
                         s.name,
-                        star_text(app.store.stars(id)),
+                        star_text(stars_of(id)),
                         s.span as i64
                     );
                     if ui.selectable_label(id == current, text).clicked() {
@@ -297,7 +308,7 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
                     }
                     if ui
                         .add(egui::Button::new("爆破").min_size(vec2(0.0, 30.0)))
-                        .on_hover_text("反過來玩：放炸藥把橋弄倒")
+                        .on_hover_text("反過來玩：放炸藥把橋弄倒（D）")
                         .clicked()
                     {
                         app.start_demolish(crate::demolish::Target::Level);
@@ -309,11 +320,11 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 Mode::Demolish => {
-                    let ready = app
-                        .demolition
-                        .as_ref()
-                        .is_some_and(|d| d.armed() && !d.plan.is_empty());
-                    if primary_button(ui, "引爆", ready).clicked() {
+                    let armed = app.demolition.as_ref().is_some_and(|d| d.armed());
+                    if primary_button(ui, "引爆", armed)
+                        .on_hover_text("切斷放了炸藥的桿件")
+                        .clicked()
+                    {
                         app.detonate();
                     }
                     if ui.button("← 回到設計").on_hover_text("Esc").clicked() {
@@ -325,7 +336,7 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
                         .is_some_and(|d| d.target == crate::demolish::Target::Level)
                     {
                         ui.add_space(10.0);
-                        let stars = crate::demolish::level_stars(app);
+                        let stars = crate::demolish::stars_at(app, app.site.id);
                         ui.label(
                             RichText::new(star_text(stars))
                                 .font(theme::body(16.0))
