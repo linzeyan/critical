@@ -397,3 +397,94 @@ fn a_window_from_an_earlier_run_is_left_at_the_size_it_was_saved() {
     h.run();
     assert!(!window(&mut h, OUTER, LAPTOP));
 }
+
+fn canvas_width(h: &Harness<'static, App>) -> f32 {
+    h.state().camera.rect.width()
+}
+
+#[test]
+fn collapsing_a_side_panel_gives_its_width_to_the_canvas_and_expanding_takes_it_back() {
+    let mut h = open(DESKTOP);
+    let full = canvas_width(&h);
+    assert!(h.query_by_label("工具").is_some());
+
+    h.get_by_label("收合工具列").click();
+    h.run();
+    assert!(h.query_by_label("工具").is_none(), "the tools are gone");
+    assert!((canvas_width(&h) - full - 212.0).abs() < 1.0);
+    assert!(h.query_by_label("收合工具列").is_none());
+    assert!(
+        h.query_by_label("展開工具列").is_some(),
+        "the way back stays in the top bar"
+    );
+
+    h.get_by_label("收合檢視器").click();
+    h.run();
+    assert!((canvas_width(&h) - full - 512.0).abs() < 1.0);
+    assert!(h.query_by_label("展開檢視器").is_some());
+
+    h.get_by_label("展開工具列").click();
+    h.get_by_label("展開檢視器").click();
+    h.run();
+    assert!((canvas_width(&h) - full).abs() < 1.0);
+    assert!(h.query_by_label("工具").is_some());
+}
+
+#[test]
+fn the_side_panels_fold_with_the_keyboard_and_in_test_mode_too() {
+    let mut h = open(DESKTOP);
+    let full = canvas_width(&h);
+    h.get_by_label("▶ 載重測試").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Num1);
+    h.key_press(egui::Key::Num2);
+    h.run_steps(2);
+    assert!((canvas_width(&h) - full - 512.0).abs() < 1.0);
+    assert!(h.state().test.is_some(), "folding does not leave the test");
+    h.key_press(egui::Key::Num1);
+    h.run_steps(2);
+    assert!((canvas_width(&h) - full - 300.0).abs() < 1.0);
+}
+
+#[test]
+fn the_view_is_refitted_so_the_bridge_uses_the_room_a_collapsed_panel_frees() {
+    let mut h = open(DESKTOP);
+    let before = h.state().camera.scale;
+    h.get_by_label("收合檢視器").click();
+    h.run();
+    h.get_by_label("收合工具列").click();
+    h.run();
+    assert!(h.state().camera.scale > before);
+}
+
+#[test]
+fn which_panels_are_folded_is_saved_and_an_older_save_without_it_still_loads() {
+    let mut h = open(DESKTOP);
+    h.get_by_label("收合工具列").click();
+    h.run();
+    assert!(h.state().dirty_store, "the change is queued for saving");
+    let text = serde_json::to_string(&h.state().store).unwrap();
+    let back: Store = serde_json::from_str(&text).unwrap();
+    assert!(!back.tools_open(DESKTOP[0]));
+    assert!(back.inspector_open(DESKTOP[0]));
+
+    let old = r#"{"drafts":{},"saves":[],"stars":{"creek":2},"best_cost":{},"last_site":null}"#;
+    let kept: Store = serde_json::from_str(old).expect("a save from before the panels folded");
+    assert_eq!(kept.stars(SiteId::Creek), 2);
+}
+
+#[test]
+fn a_narrow_window_starts_with_both_panels_folded_until_the_player_chooses() {
+    let mut h = open([700.0, 640.0]);
+    assert!(h.query_by_label("展開工具列").is_some());
+    assert!(h.query_by_label("展開檢視器").is_some());
+    assert!(canvas_width(&h) > 600.0, "the canvas gets the screen");
+    h.get_by_label("展開工具列").click();
+    h.run();
+    assert!(h.query_by_label("收合工具列").is_some());
+    assert!(h.query_by_label("展開檢視器").is_some());
+
+    let wide = open(DESKTOP);
+    assert!(wide.query_by_label("收合工具列").is_some());
+    assert!(wide.query_by_label("收合檢視器").is_some());
+}

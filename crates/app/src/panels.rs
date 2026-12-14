@@ -28,20 +28,25 @@ impl eframe::App for App {
                 Mode::Design => status_bar(self, ui),
                 Mode::Test => test_bar(self, ui),
             });
-        egui::Panel::left("tools")
-            .resizable(false)
-            .exact_size(212.0)
-            .frame(side_frame())
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| tools(self, ui));
-            });
-        egui::Panel::right("inspector")
-            .resizable(false)
-            .exact_size(300.0)
-            .frame(side_frame())
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| inspector(self, ui));
-            });
+        let width = ui.ctx().content_rect().width();
+        if self.store.tools_open(width) {
+            egui::Panel::left("tools")
+                .resizable(false)
+                .exact_size(212.0)
+                .frame(side_frame())
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| tools(self, ui));
+                });
+        }
+        if self.store.inspector_open(width) {
+            egui::Panel::right("inspector")
+                .resizable(false)
+                .exact_size(300.0)
+                .frame(side_frame())
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| inspector(self, ui));
+                });
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             crate::canvas::show(self, ui);
             result_card(self, ui);
@@ -119,6 +124,13 @@ fn shortcuts(app: &mut App, ui: &Ui) {
     if pressed(Key::F) {
         app.needs_fit = true;
     }
+    let width = ctx.content_rect().width();
+    if pressed(Key::Num1) {
+        toggle_panel(app, Side::Left, width);
+    }
+    if pressed(Key::Num2) {
+        toggle_panel(app, Side::Right, width);
+    }
     match app.mode {
         Mode::Design => {
             for tool in Tool::ALL {
@@ -192,6 +204,75 @@ fn shortcuts(app: &mut App, ui: &Ui) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+}
+
+fn toggle_panel(app: &mut App, side: Side, width: f32) {
+    match side {
+        Side::Left => app.store.tools_hidden = Some(app.store.tools_open(width)),
+        Side::Right => app.store.inspector_hidden = Some(app.store.inspector_open(width)),
+    }
+    app.dirty_store = true;
+    app.needs_fit = true;
+}
+
+fn panel_toggle(app: &mut App, ui: &mut Ui, side: Side) {
+    let width = ui.ctx().content_rect().width();
+    let (open, name, key) = match side {
+        Side::Left => (app.store.tools_open(width), "工具列", "1"),
+        Side::Right => (app.store.inspector_open(width), "檢視器", "2"),
+    };
+    let verb = if open { "收合" } else { "展開" };
+    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 32.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("{verb}{name}"))
+    });
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact(&response);
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(6),
+            v.weak_bg_fill,
+            v.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let icon = egui::Rect::from_center_size(rect.center(), vec2(20.0, 14.0));
+        let strip = 7.0;
+        let strip_rect = match side {
+            Side::Left => egui::Rect::from_min_size(icon.min, vec2(strip, icon.height())),
+            Side::Right => egui::Rect::from_min_size(
+                egui::pos2(icon.max.x - strip, icon.min.y),
+                vec2(strip, icon.height()),
+            ),
+        };
+        let ink = v.fg_stroke.color;
+        if open {
+            painter.rect_filled(strip_rect.shrink(1.0), CornerRadius::same(1), ink);
+        }
+        painter.rect_stroke(
+            icon,
+            CornerRadius::same(3),
+            Stroke::new(1.5, ink),
+            egui::StrokeKind::Inside,
+        );
+        let x = match side {
+            Side::Left => strip_rect.max.x,
+            Side::Right => strip_rect.min.x,
+        };
+        painter.vline(x, icon.y_range(), Stroke::new(1.5, ink));
+    }
+    if response
+        .on_hover_text(format!("{verb}{name}（{key}）"))
+        .clicked()
+    {
+        toggle_panel(app, side, width);
+    }
+}
+
 fn modal_open(app: &App) -> bool {
     let d = &app.dialogs;
     d.save_as.is_some() || d.import.is_some() || d.share.is_some() || d.about
@@ -209,6 +290,7 @@ fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
 
 fn top_bar(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
+        panel_toggle(app, ui, Side::Left);
         ui.label(RichText::new("臨界").font(theme::bold(19.0)));
         ui.label(
             RichText::new("CRITICAL")
@@ -269,6 +351,8 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            panel_toggle(app, ui, Side::Right);
+            ui.add_space(6.0);
             match app.mode {
                 Mode::Design => {
                     if primary_button(ui, "▶ 載重測試", true)
