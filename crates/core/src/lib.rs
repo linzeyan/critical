@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod collapse;
 pub mod cost;
+pub mod demolition;
 pub mod design;
 pub mod geom;
 mod lu;
