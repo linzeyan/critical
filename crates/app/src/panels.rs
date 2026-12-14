@@ -27,6 +27,7 @@ impl eframe::App for App {
             .show(ui, |ui| match self.mode {
                 Mode::Design => status_bar(self, ui),
                 Mode::Test => test_bar(self, ui),
+                Mode::Demolish => crate::demolish::bar(self, ui),
             });
         egui::Panel::left("tools")
             .resizable(false)
@@ -189,6 +190,23 @@ fn shortcuts(app: &mut App, ui: &Ui) {
                 step(app, 0.5);
             }
         }
+        Mode::Demolish => {
+            if pressed(Key::Escape) {
+                app.leave_test();
+            }
+            if pressed(Key::R) {
+                app.rearm();
+            }
+            for (k, delta) in [(Key::OpenBracket, -1), (Key::CloseBracket, 1)] {
+                if pressed(k)
+                    && let Some(d) = &mut app.demolition
+                {
+                    let all = critical_core::demolition::Charge::ALL;
+                    let i = all.iter().position(|c| *c == d.charge).unwrap_or(0) as i32;
+                    d.charge = all[(i + delta).clamp(0, all.len() as i32 - 1) as usize];
+                }
+            }
+        }
     }
 }
 
@@ -197,7 +215,7 @@ fn modal_open(app: &App) -> bool {
     d.save_as.is_some() || d.import.is_some() || d.share.is_some() || d.about
 }
 
-fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
+pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     let fill = if enabled { SAFETY } else { GRID };
     let button = egui::Button::new(RichText::new(text).font(theme::bold(14.0)).color(GRAPHITE))
         .fill(fill)
@@ -277,11 +295,45 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
                     {
                         app.start_test();
                     }
+                    if ui
+                        .add(egui::Button::new("爆破").min_size(vec2(0.0, 30.0)))
+                        .on_hover_text("反過來玩：放炸藥把橋弄倒")
+                        .clicked()
+                    {
+                        app.start_demolish(crate::demolish::Target::Level);
+                    }
                 }
                 Mode::Test => {
                     if ui.button("← 回到設計").on_hover_text("Esc").clicked() {
                         app.leave_test();
                     }
+                }
+                Mode::Demolish => {
+                    let ready = app
+                        .demolition
+                        .as_ref()
+                        .is_some_and(|d| d.armed() && !d.plan.is_empty());
+                    if primary_button(ui, "引爆", ready).clicked() {
+                        app.detonate();
+                    }
+                    if ui.button("← 回到設計").on_hover_text("Esc").clicked() {
+                        app.leave_test();
+                    }
+                    if app
+                        .demolition
+                        .as_ref()
+                        .is_some_and(|d| d.target == crate::demolish::Target::Level)
+                    {
+                        ui.add_space(10.0);
+                        let stars = crate::demolish::level_stars(app);
+                        ui.label(
+                            RichText::new(star_text(stars))
+                                .font(theme::body(16.0))
+                                .color(if stars > 0 { SAFETY_DEEP } else { MUTED }),
+                        )
+                        .on_hover_text("爆破關卡的最佳成績");
+                    }
+                    return;
                 }
             }
             ui.add_space(10.0);
@@ -396,6 +448,9 @@ fn section_title(ui: &mut Ui, text: &str) {
 }
 
 fn tools(app: &mut App, ui: &mut Ui) {
+    if app.mode == Mode::Demolish {
+        return crate::demolish::tools(app, ui);
+    }
     let design = app.mode == Mode::Design;
     ui.add_enabled_ui(design, |ui| {
         section_title(ui, "工具");
@@ -555,6 +610,9 @@ fn kv(ui: &mut Ui, key: &str, value: String) {
 }
 
 fn inspector(app: &mut App, ui: &mut Ui) {
+    if app.mode == Mode::Demolish {
+        return crate::demolish::inspector(app, ui);
+    }
     if let Some(m) = app.selection.single_member() {
         member_details(app, ui, m);
     } else if let Some(j) = app.selection.single_joint() {
@@ -978,6 +1036,9 @@ fn t_front(app: &App) -> f64 {
 }
 
 fn result_card(app: &mut App, ui: &mut Ui) {
+    if app.mode == Mode::Demolish {
+        return crate::demolish::result(app, ui);
+    }
     let Some(t) = &app.test else { return };
     let outcome = t.collapse.as_ref().map(|c| c.outcome());
     let passed_done = t.finished && t.analysis.passed() && outcome.is_none();

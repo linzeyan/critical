@@ -20,6 +20,10 @@ pub const CONCRETE: Color32 = Color32::from_rgb(0xB9, 0xBF, 0xB4);
 pub const WATER: Color32 = Color32::from_rgb(0xBF, 0xD9, 0xD8);
 pub const WATER_LINE: Color32 = Color32::from_rgb(0x6F, 0x9F, 0xA3);
 pub const PASS: Color32 = Color32::from_rgb(0x2F, 0x7D, 0x4A);
+pub const MARKING: Color32 = Color32::from_rgb(0xB0, 0x24, 0x7E);
+pub const MARKING_HALO: Color32 = Color32::from_rgba_premultiplied(0x4F, 0x10, 0x39, 0x48);
+pub const MARKING_WASH: Color32 = Color32::from_rgba_premultiplied(0x0E, 0x03, 0x0A, 0x14);
+pub const MARKING_HATCH: Color32 = Color32::from_rgba_premultiplied(0x4F, 0x10, 0x39, 0x48);
 
 pub const BOLD: &str = "semibold";
 pub const MONO_BOLD: &str = "mono-semibold";
