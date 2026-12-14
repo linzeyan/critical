@@ -636,6 +636,7 @@ fn on_a_phone_every_top_bar_control_is_on_screen_apart_and_the_fold_toggles_are_
             "復原",
             "重做",
             "▶ 載重測試",
+            "爆破",
         ];
         assert_reachable(&rects_of(&h, &design), size);
         for toggle in ["展開工具列", "展開檢視器"] {
@@ -680,5 +681,167 @@ fn on_a_phone_the_status_bar_and_the_test_controls_fit_without_overlap() {
         let mut all = rects_of(&h, &controls);
         all.extend(rects_of(&h, &["‖暫停"]));
         assert_reachable(&all, size);
+    }
+}
+
+fn charge_chips() -> Vec<String> {
+    critical_core::demolition::Charge::ALL
+        .iter()
+        .map(|&c| format!("{}  {} 點", crate::demolish::charge_name(c), c.points()))
+        .collect()
+}
+
+#[test]
+fn on_a_phone_the_demolition_controls_fit_without_overlap_before_and_after_the_blast() {
+    for w in PHONES {
+        let size = [w, 780.0];
+        let mut h = open(size);
+        h.get_by_label("爆破").click();
+        h.run();
+        let top = [
+            "展開工具列",
+            "展開檢視器",
+            "臨界",
+            "場地",
+            "檔案",
+            "← 回到設計",
+            "引爆",
+        ];
+        let chips = charge_chips();
+        let chips: Vec<&str> = chips.iter().map(String::as_str).collect();
+        let mut all = rects_of(&h, &top);
+        all.extend(rects_of(&h, &["還沒放炸藥"]));
+        all.extend(rects_of(&h, &chips));
+        assert_reachable(&all, size);
+        for toggle in ["展開工具列", "展開檢視器"] {
+            let r = h.get_by_label(toggle).rect();
+            assert!(r.width() >= 40.0 && r.height() >= 32.0, "{toggle} is {r:?}");
+        }
+
+        h.get_by_label(chips[1]).click();
+        h.run();
+        assert_eq!(
+            h.state().demolition.as_ref().unwrap().charge,
+            critical_core::demolition::Charge::Medium,
+            "without the tools panel the charge size is picked from the bar"
+        );
+
+        charge_member(&mut h, 0);
+        charge_member(&mut h, 15);
+        assert!(detonate_and_wait(&mut h));
+        let mut after = rects_of(&h, &top);
+        after.extend(
+            h.query_all_by_label_contains("引爆完成")
+                .map(|n| ("引爆完成".to_string(), n.rect())),
+        );
+        assert_eq!(after.len(), top.len() + 1, "the bar says the blast is over");
+        after.extend(rects_of(&h, &chips));
+        assert_reachable(&after, size);
+        assert_reachable(&rects_of(&h, &["目標達成", "重新放炸藥"]), size);
+    }
+}
+
+#[test]
+fn the_side_panels_fold_in_demolition_mode_and_the_view_refits() {
+    use critical_core::demolition::Charge;
+    let mut h = open(DESKTOP);
+    let full = canvas_width(&h);
+    h.key_press(egui::Key::D);
+    h.run();
+    assert!(
+        h.state().demolition.is_some(),
+        "D opens the demolition level"
+    );
+    assert!(h.query_by_label("炸藥").is_some());
+    assert!(h.query_by_label("成績").is_some());
+    let scale = h.state().camera.scale;
+
+    h.get_by_label("收合工具列").click();
+    h.run();
+    h.key_press(egui::Key::Num2);
+    h.run();
+    assert!(
+        h.query_by_label("炸藥").is_none(),
+        "the charge list folds away"
+    );
+    assert!(
+        h.query_by_label("成績").is_none(),
+        "the goal and score fold away"
+    );
+    assert!((canvas_width(&h) - full - 512.0).abs() < 1.0);
+    assert!(h.state().camera.scale > scale, "the level is refitted");
+    assert_eq!(
+        h.state().demolition.as_ref().unwrap().charge,
+        Charge::Small,
+        "1 and 2 fold panels, they do not pick a charge"
+    );
+
+    h.key_press(egui::Key::CloseBracket);
+    h.run();
+    assert_eq!(
+        h.state().demolition.as_ref().unwrap().charge,
+        Charge::Medium
+    );
+    assert!(
+        h.query_by_label("展開工具列").is_some(),
+        "] picks a charge, it does not unfold the tools"
+    );
+
+    h.get_by_label("展開工具列").click();
+    h.get_by_label("展開檢視器").click();
+    h.run();
+    assert!(h.query_by_label("炸藥").is_some());
+    assert!(h.query_by_label("成績").is_some());
+
+    h.key_press(egui::Key::Escape);
+    h.run();
+    let section = h.state().stock.section.size_mm;
+    h.key_press(egui::Key::CloseBracket);
+    h.run();
+    assert!(h.state().demolition.is_none());
+    assert!(
+        h.state().stock.section.size_mm > section,
+        "back in design ] steps the section again"
+    );
+}
+
+#[test]
+fn on_a_phone_the_cost_of_an_expensive_design_stays_clear_of_every_button() {
+    for w in PHONES {
+        let size = [w, 780.0];
+        let mut h = open(size);
+        h.state_mut().load_design(reference(SiteId::Valley));
+        h.run();
+        let cost = crate::theme::money(h.state().cost.total);
+        let mut all = rects_of(
+            &h,
+            &[
+                "展開工具列",
+                "展開檢視器",
+                "臨界",
+                "場地",
+                "檔案",
+                "復原",
+                "重做",
+                "爆破",
+                "▶ 載重測試",
+                "造價",
+                &cost,
+            ],
+        );
+        for part in ["✓ 結構穩定", "桿件", "節點", "最大應力比"] {
+            all.extend(
+                h.query_all_by_label_contains(part)
+                    .map(|n| (part.to_string(), n.rect())),
+            );
+        }
+        assert_reachable(&all, size);
+
+        h.get_by_label("▶ 載重測試").click();
+        h.run_steps(3);
+        assert_reachable(
+            &rects_of(&h, &["檔案", "復原", "重做", "← 回到設計", &cost]),
+            size,
+        );
     }
 }

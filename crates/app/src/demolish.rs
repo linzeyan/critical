@@ -532,17 +532,39 @@ fn kv(ui: &mut Ui, key: &str, value: String) {
 
 pub fn bar(app: &mut App, ui: &mut Ui) {
     let Some(d) = &app.demolition else { return };
+    let state = match &d.blast {
+        None if d.plan.is_empty() => "還沒放炸藥".to_string(),
+        None => format!(
+            "炸藥 {} 處，共 {} 點",
+            d.plan.len(),
+            demolition::points(&d.plan)
+        ),
+        Some(b) if b.verdict.is_none() => "引爆中…".to_string(),
+        Some(b) => format!("引爆完成，用了 {} 點", b.points),
+    };
+    if crate::panels::is_compact(ui) {
+        let (charge, armed) = (d.charge, d.armed());
+        ui.horizontal(|ui| ui.label(RichText::new(state)));
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(armed, |ui| {
+                for c in Charge::ALL {
+                    let text = format!("{}  {} 點", charge_name(c), c.points());
+                    let b = egui::Button::selectable(charge == c, text).min_size(vec2(0.0, 32.0));
+                    if ui.add(b).on_hover_text(limit_text(c)).clicked() {
+                        picked = Some(c);
+                    }
+                }
+            });
+        });
+        if let Some(c) = picked
+            && let Some(d) = &mut app.demolition
+        {
+            d.charge = c;
+        }
+        return;
+    }
     ui.horizontal(|ui| {
-        let state = match &d.blast {
-            None if d.plan.is_empty() => "還沒放炸藥".to_string(),
-            None => format!(
-                "炸藥 {} 處，共 {} 點",
-                d.plan.len(),
-                demolition::points(&d.plan)
-            ),
-            Some(b) if b.verdict.is_none() => "引爆中…".to_string(),
-            Some(b) => format!("引爆完成，用了 {} 點", b.points),
-        };
         ui.label(RichText::new(state));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let hint = if d.armed() {

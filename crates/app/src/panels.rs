@@ -490,7 +490,7 @@ fn top_bar_compact(app: &mut App, ui: &mut Ui) {
         edit_buttons(app, ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             mode_button(app, ui);
-            if app.mode != Mode::Demolish {
+            if app.mode == Mode::Test {
                 ui.label(RichText::new(money(app.cost.total)).font(theme::mono_bold(15.0)));
             }
         });
@@ -1081,7 +1081,13 @@ fn joint_details(app: &mut App, ui: &mut Ui, j: usize) {
 
 fn status_bar(app: &mut App, ui: &mut Ui) {
     if is_compact(ui) {
-        ui.horizontal(|ui| status_verdict(app, ui));
+        ui.horizontal(|ui| {
+            status_verdict(app, ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(money(app.cost.total)).font(theme::mono_bold(15.0)));
+                ui.label(RichText::new("造價").color(MUTED));
+            });
+        });
         ui.horizontal(|ui| status_counts(app, ui));
         return;
     }
