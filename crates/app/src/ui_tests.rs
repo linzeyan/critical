@@ -488,3 +488,94 @@ fn a_narrow_window_starts_with_both_panels_folded_until_the_player_chooses() {
     assert!(wide.query_by_label("收合工具列").is_some());
     assert!(wide.query_by_label("收合檢視器").is_some());
 }
+
+const PHONES: [f32; 3] = [360.0, 390.0, 430.0];
+
+fn rects_of(h: &Harness<'static, App>, labels: &[&str]) -> Vec<(String, Rect)> {
+    let mut out = Vec::new();
+    for &label in labels {
+        let found: Vec<Rect> = h.query_all_by_label(label).map(|n| n.rect()).collect();
+        assert!(!found.is_empty(), "{label} is not on the screen");
+        out.extend(found.into_iter().map(|r| (label.to_string(), r)));
+    }
+    out
+}
+
+fn assert_reachable(rects: &[(String, Rect)], size: [f32; 2]) {
+    let screen = Rect::from_min_size(Pos2::ZERO, size.into());
+    for (label, r) in rects {
+        assert!(
+            screen.contains_rect(*r),
+            "{label} at {r:?} is cut off at {size:?}"
+        );
+    }
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        for (b, rb) in &rects[i + 1..] {
+            assert!(
+                !ra.intersects(*rb),
+                "{a} {ra:?} overlaps {b} {rb:?} at {size:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn on_a_phone_every_top_bar_control_is_on_screen_apart_and_the_fold_toggles_are_touchable() {
+    for w in PHONES {
+        let size = [w, 780.0];
+        let mut h = open(size);
+        let design = [
+            "展開工具列",
+            "展開檢視器",
+            "臨界",
+            "場地",
+            "檔案",
+            "復原",
+            "重做",
+            "▶ 載重測試",
+        ];
+        assert_reachable(&rects_of(&h, &design), size);
+        for toggle in ["展開工具列", "展開檢視器"] {
+            let r = h.get_by_label(toggle).rect();
+            assert!(r.width() >= 40.0 && r.height() >= 32.0, "{toggle} is {r:?}");
+        }
+        h.get_by_label("▶ 載重測試").click();
+        h.run_steps(3);
+        let test = [
+            "展開工具列",
+            "展開檢視器",
+            "臨界",
+            "場地",
+            "檔案",
+            "← 回到設計",
+        ];
+        assert_reachable(&rects_of(&h, &test), size);
+    }
+}
+
+#[test]
+fn on_a_phone_the_status_bar_and_the_test_controls_fit_without_overlap() {
+    for w in PHONES {
+        let size = [w, 780.0];
+        let mut h = open(size);
+        h.state_mut().load_design(reference(SiteId::Creek));
+        h.run();
+        let mut stable: Vec<(String, Rect)> = Vec::new();
+        for part in ["✓ 結構穩定", "桿件", "節點", "最大應力比"] {
+            let found: Vec<_> = h.query_all_by_label_contains(part).collect();
+            assert!(!found.is_empty(), "{part} is not on the status bar");
+            stable.extend(found.into_iter().map(|n| (part.to_string(), n.rect())));
+        }
+        assert_reachable(&stable, size);
+        let mut h = open(size);
+        let status = ["▲ 結構不穩定", "桿件 0", "節點 7"];
+        assert_reachable(&rects_of(&h, &status), size);
+
+        h.get_by_label("▶ 載重測試").click();
+        h.run_steps(3);
+        let controls = ["重來", "0.5×", "1×", "2×", "卡車位置", "變形放大"];
+        let mut all = rects_of(&h, &controls);
+        all.extend(rects_of(&h, &["‖暫停"]));
+        assert_reachable(&all, size);
+    }
+}

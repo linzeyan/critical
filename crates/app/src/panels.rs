@@ -288,7 +288,103 @@ fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     ui.add_enabled(enabled, button)
 }
 
+const COMPACT_WIDTH: f32 = 720.0;
+
+fn is_compact(ui: &Ui) -> bool {
+    ui.ctx().content_rect().width() < COMPACT_WIDTH
+}
+
+fn site_picker(app: &mut App, ui: &mut Ui, width: f32) {
+    let current = app.site.id;
+    let label = format!(
+        "{} {}  {}",
+        app.site.number,
+        app.site.name,
+        star_text(app.store.stars(current))
+    );
+    let mut chosen = None;
+    let _ = egui::ComboBox::from_id_salt("site")
+        .selected_text(label)
+        .width(width)
+        .show_ui(ui, |ui| {
+            for id in SiteId::ALL {
+                let s = id.site();
+                let text = format!(
+                    "{} {}  {}  · {} m",
+                    s.number,
+                    s.name,
+                    star_text(app.store.stars(id)),
+                    s.span as i64
+                );
+                if ui.selectable_label(id == current, text).clicked() {
+                    chosen = Some(id);
+                }
+            }
+        })
+        .response
+        .accessible_name("場地");
+    if let Some(id) = chosen {
+        app.switch_site(id);
+    }
+}
+
+fn edit_buttons(app: &mut App, ui: &mut Ui) {
+    ui.menu_button("檔案", |ui| file_menu(app, ui));
+    ui.add_enabled_ui(app.mode == Mode::Design, |ui| {
+        if ui
+            .add_enabled(!app.undo.is_empty(), egui::Button::new("復原"))
+            .on_hover_text("⌘Z")
+            .clicked()
+        {
+            app.undo();
+        }
+        if ui
+            .add_enabled(!app.redo.is_empty(), egui::Button::new("重做"))
+            .on_hover_text("⇧⌘Z")
+            .clicked()
+        {
+            app.redo();
+        }
+    });
+}
+
+fn mode_button(app: &mut App, ui: &mut Ui) {
+    match app.mode {
+        Mode::Design => {
+            if primary_button(ui, "▶ 載重測試", true)
+                .on_hover_text("讓卡車開過去（T）")
+                .clicked()
+            {
+                app.start_test();
+            }
+        }
+        Mode::Test => {
+            if ui.button("← 回到設計").on_hover_text("Esc").clicked() {
+                app.leave_test();
+            }
+        }
+    }
+}
+
+fn star_readout(app: &App, ui: &mut Ui) {
+    let stars = app.site.stars(app.cost.total, app.analysis.passed());
+    ui.label(
+        RichText::new(star_text(stars))
+            .font(theme::body(16.0))
+            .color(if stars > 0 { SAFETY_DEEP } else { MUTED }),
+    )
+    .on_hover_text(format!(
+        "★ 通過載重測試\n★★ 造價 ≤ {}\n★★★ 造價 ≤ {}",
+        money(app.site.reference_cost),
+        money(app.site.challenge_cost)
+    ));
+}
+
 fn top_bar(app: &mut App, ui: &mut Ui) {
+    if is_compact(ui) {
+        top_bar_compact(app, ui);
+        return;
+    }
     ui.horizontal(|ui| {
         panel_toggle(app, ui, Side::Left);
         ui.label(RichText::new("臨界").font(theme::bold(19.0)));
@@ -299,89 +395,36 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
         );
         ui.add_space(14.0);
         ui.separator();
-
-        let current = app.site.id;
-        let label = format!(
-            "{} {}  {}",
-            app.site.number,
-            app.site.name,
-            star_text(app.store.stars(current))
-        );
-        let mut chosen = None;
-        let _ = egui::ComboBox::from_id_salt("site")
-            .selected_text(label)
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for id in SiteId::ALL {
-                    let s = id.site();
-                    let text = format!(
-                        "{} {}  {}  · {} m",
-                        s.number,
-                        s.name,
-                        star_text(app.store.stars(id)),
-                        s.span as i64
-                    );
-                    if ui.selectable_label(id == current, text).clicked() {
-                        chosen = Some(id);
-                    }
-                }
-            })
-            .response
-            .accessible_name("場地");
-        if let Some(id) = chosen {
-            app.switch_site(id);
-        }
-
-        ui.menu_button("檔案", |ui| file_menu(app, ui));
-        ui.add_enabled_ui(app.mode == Mode::Design, |ui| {
-            if ui
-                .add_enabled(!app.undo.is_empty(), egui::Button::new("復原"))
-                .on_hover_text("⌘Z")
-                .clicked()
-            {
-                app.undo();
-            }
-            if ui
-                .add_enabled(!app.redo.is_empty(), egui::Button::new("重做"))
-                .on_hover_text("⇧⌘Z")
-                .clicked()
-            {
-                app.redo();
-            }
-        });
+        site_picker(app, ui, 170.0);
+        edit_buttons(app, ui);
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             panel_toggle(app, ui, Side::Right);
             ui.add_space(6.0);
-            match app.mode {
-                Mode::Design => {
-                    if primary_button(ui, "▶ 載重測試", true)
-                        .on_hover_text("讓卡車開過去（T）")
-                        .clicked()
-                    {
-                        app.start_test();
-                    }
-                }
-                Mode::Test => {
-                    if ui.button("← 回到設計").on_hover_text("Esc").clicked() {
-                        app.leave_test();
-                    }
-                }
-            }
+            mode_button(app, ui);
             ui.add_space(10.0);
-            let stars = app.site.stars(app.cost.total, app.analysis.passed());
-            ui.label(
-                RichText::new(star_text(stars))
-                    .font(theme::body(16.0))
-                    .color(if stars > 0 { SAFETY_DEEP } else { MUTED }),
-            )
-            .on_hover_text(format!(
-                "★ 通過載重測試\n★★ 造價 ≤ {}\n★★★ 造價 ≤ {}",
-                money(app.site.reference_cost),
-                money(app.site.challenge_cost)
-            ));
+            star_readout(app, ui);
             ui.label(RichText::new(money(app.cost.total)).font(theme::mono_bold(17.0)));
             ui.label(RichText::new("造價").color(MUTED));
+        });
+    });
+}
+
+fn top_bar_compact(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        panel_toggle(app, ui, Side::Left);
+        ui.label(RichText::new("臨界").font(theme::bold(19.0)));
+        site_picker(app, ui, 104.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            panel_toggle(app, ui, Side::Right);
+            star_readout(app, ui);
+        });
+    });
+    ui.horizontal(|ui| {
+        edit_buttons(app, ui);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            mode_button(app, ui);
+            ui.label(RichText::new(money(app.cost.total)).font(theme::mono_bold(15.0)));
         });
     });
 }
@@ -963,35 +1006,43 @@ fn joint_details(app: &mut App, ui: &mut Ui, j: usize) {
 }
 
 fn status_bar(app: &mut App, ui: &mut Ui) {
+    if is_compact(ui) {
+        ui.horizontal(|ui| status_verdict(app, ui));
+        ui.horizontal(|ui| status_counts(app, ui));
+        return;
+    }
     ui.horizontal(|ui| {
-        let a = &app.analysis;
-        match &a.stability {
-            Stability::Unstable { .. } => {
-                ui.label(RichText::new("▲ 結構不穩定").color(COMPRESSION));
-            }
-            Stability::Stable if a.passed() => {
-                ui.label(RichText::new("✓ 結構穩定，撐得住").color(PASS));
-            }
-            Stability::Stable => {
-                ui.label(RichText::new("✕ 結構穩定，但有桿件超載").color(COMPRESSION));
-            }
-        }
+        status_verdict(app, ui);
         ui.separator();
-        ui.label(
-            RichText::new(format!("桿件 {}", app.design.members.len())).font(theme::mono(12.0)),
-        );
-        ui.label(
-            RichText::new(format!("節點 {}", app.design.joints.len())).font(theme::mono(12.0)),
-        );
-        if a.is_stable() {
-            ui.label(
-                RichText::new(format!("最大應力比 {:.2}", a.max_ratio)).font(theme::mono(12.0)),
-            );
-        }
+        status_counts(app, ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(app.tool.hint()).color(MUTED));
         });
     });
+}
+
+fn status_verdict(app: &App, ui: &mut Ui) {
+    let a = &app.analysis;
+    match &a.stability {
+        Stability::Unstable { .. } => {
+            ui.label(RichText::new("▲ 結構不穩定").color(COMPRESSION));
+        }
+        Stability::Stable if a.passed() => {
+            ui.label(RichText::new("✓ 結構穩定，撐得住").color(PASS));
+        }
+        Stability::Stable => {
+            ui.label(RichText::new("✕ 結構穩定，但有桿件超載").color(COMPRESSION));
+        }
+    }
+}
+
+fn status_counts(app: &App, ui: &mut Ui) {
+    let a = &app.analysis;
+    ui.label(RichText::new(format!("桿件 {}", app.design.members.len())).font(theme::mono(12.0)));
+    ui.label(RichText::new(format!("節點 {}", app.design.joints.len())).font(theme::mono(12.0)));
+    if a.is_stable() {
+        ui.label(RichText::new(format!("最大應力比 {:.2}", a.max_ratio)).font(theme::mono(12.0)));
+    }
 }
 
 fn test_bar(app: &mut App, ui: &mut Ui) {
@@ -1005,42 +1056,35 @@ fn test_bar(app: &mut App, ui: &mut Ui) {
     let auto = t.auto_exaggeration;
     let mut toggle = false;
     let mut restart = false;
-    ui.horizontal(|ui| {
-        let label = if playing { "‖暫停" } else { "▶ 播放" };
-        if ui
-            .add_enabled(
-                !finished && !collapsing,
-                egui::Button::new(label).min_size(vec2(76.0, 28.0)),
-            )
-            .on_hover_text("空白鍵")
-            .clicked()
-        {
-            toggle = true;
-        }
-        if ui.button("重來").on_hover_text("R").clicked() {
-            restart = true;
-        }
-        ui.separator();
-        ui.label(RichText::new("卡車").color(MUTED));
-        ui.add_enabled_ui(!collapsing, |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 420.0).max(120.0);
-            let _ = ui
-                .add(egui::Slider::new(&mut front, 0.0..=limit.max(0.01)).show_value(false))
-                .accessible_name("卡車位置");
+    if is_compact(ui) {
+        ui.horizontal(|ui| {
+            play_buttons(ui, playing, finished, collapsing, &mut toggle, &mut restart);
+            speed_chips(ui, &mut speed);
         });
-        ui.label(RichText::new(format!("{front:5.1} m")).font(theme::mono(12.5)));
-        ui.separator();
-        for s in [0.5, 1.0, 2.0] {
-            ui.selectable_value(&mut speed, s, format!("{s}×"));
-        }
-        ui.separator();
-        ui.label(RichText::new("變形放大").color(MUTED));
-        ui.spacing_mut().slider_width = 80.0;
-        let _ = ui
-            .add(egui::Slider::new(&mut ex, 0.0..=(auto * 3.0).max(1.0)).show_value(false))
-            .accessible_name("變形放大");
-        ui.label(RichText::new(format!("×{ex:.0}")).font(theme::mono(12.0)));
-    });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("卡車").color(MUTED));
+            let width = (ui.available_width() - 90.0).max(60.0);
+            truck_slider(ui, &mut front, limit, collapsing, width);
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("變形放大").color(MUTED));
+            let width = (ui.available_width() - 90.0).max(60.0);
+            exaggeration_slider(ui, &mut ex, auto, width);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            play_buttons(ui, playing, finished, collapsing, &mut toggle, &mut restart);
+            ui.separator();
+            ui.label(RichText::new("卡車").color(MUTED));
+            let width = (ui.available_width() - 420.0).max(120.0);
+            truck_slider(ui, &mut front, limit, collapsing, width);
+            ui.separator();
+            speed_chips(ui, &mut speed);
+            ui.separator();
+            ui.label(RichText::new("變形放大").color(MUTED));
+            exaggeration_slider(ui, &mut ex, auto, 80.0);
+        });
+    }
     if restart {
         app.restart_test();
         return;
@@ -1055,6 +1099,54 @@ fn test_bar(app: &mut App, ui: &mut Ui) {
     if (front - t_front(app)).abs() > 1e-9 {
         app.scrub(front);
     }
+}
+
+fn play_buttons(
+    ui: &mut Ui,
+    playing: bool,
+    finished: bool,
+    collapsing: bool,
+    toggle: &mut bool,
+    restart: &mut bool,
+) {
+    let label = if playing { "‖暫停" } else { "▶ 播放" };
+    if ui
+        .add_enabled(
+            !finished && !collapsing,
+            egui::Button::new(label).min_size(vec2(76.0, 28.0)),
+        )
+        .on_hover_text("空白鍵")
+        .clicked()
+    {
+        *toggle = true;
+    }
+    if ui.button("重來").on_hover_text("R").clicked() {
+        *restart = true;
+    }
+}
+
+fn truck_slider(ui: &mut Ui, front: &mut f64, limit: f64, collapsing: bool, width: f32) {
+    ui.add_enabled_ui(!collapsing, |ui| {
+        ui.spacing_mut().slider_width = width;
+        let _ = ui
+            .add(egui::Slider::new(front, 0.0..=limit.max(0.01)).show_value(false))
+            .accessible_name("卡車位置");
+    });
+    ui.label(RichText::new(format!("{:5.1} m", *front)).font(theme::mono(12.5)));
+}
+
+fn speed_chips(ui: &mut Ui, speed: &mut f64) {
+    for s in [0.5, 1.0, 2.0] {
+        ui.selectable_value(speed, s, format!("{s}×"));
+    }
+}
+
+fn exaggeration_slider(ui: &mut Ui, ex: &mut f32, auto: f32, width: f32) {
+    ui.spacing_mut().slider_width = width;
+    let _ = ui
+        .add(egui::Slider::new(ex, 0.0..=(auto * 3.0).max(1.0)).show_value(false))
+        .accessible_name("變形放大");
+    ui.label(RichText::new(format!("×{:.0}", *ex)).font(theme::mono(12.0)));
 }
 
 fn t_front(app: &App) -> f64 {
