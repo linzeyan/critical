@@ -153,6 +153,7 @@ pub enum Shared {
 #[derive(Default)]
 pub struct Dialogs {
     pub save_as: Option<String>,
+    pub save_error: Option<String>,
     pub import: Option<String>,
     pub import_error: Option<String>,
     pub share: Option<(Shared, String)>,

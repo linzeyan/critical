@@ -10,8 +10,20 @@ pub const PUBLIC_URL: &str = "https://linzeyan.github.io/critical/";
 pub struct SavedDesign {
     pub name: String,
     pub site: String,
-    pub json: String,
+    #[serde(alias = "json")]
+    pub code: String,
 }
+
+impl SavedDesign {
+    pub fn design(&self) -> Option<Design> {
+        share::decode(&self.code).ok()
+    }
+}
+
+pub const STORE_BUDGET: usize = 2_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreFull;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Store {
@@ -53,14 +65,14 @@ impl Store {
     }
 
     pub fn draft(&self, site: SiteId) -> Option<Design> {
-        let json = self.drafts.get(site.key())?;
-        let design = share::from_json(json).ok()?;
+        let code = self.drafts.get(site.key())?;
+        let design = share::decode(code).ok()?;
         (design.site == site).then_some(design)
     }
 
     pub fn set_draft(&mut self, design: &Design) {
         self.drafts
-            .insert(design.site.key().to_string(), share::to_json(design));
+            .insert(design.site.key().to_string(), share::encode(design));
     }
 
     pub fn record(&mut self, site: SiteId, stars: u8, cost: f64) {
@@ -89,17 +101,27 @@ impl Store {
         self.demolition.get(site.key()).copied()
     }
 
-    pub fn save_as(&mut self, name: &str, design: &Design) {
+    pub fn save_as(&mut self, name: &str, design: &Design) -> Result<(), StoreFull> {
         let entry = SavedDesign {
             name: name.to_string(),
             site: design.site.key().to_string(),
-            json: share::to_json(design),
+            code: share::encode(design),
         };
+        let before = self.saves.clone();
         if let Some(existing) = self.saves.iter_mut().find(|s| s.name == entry.name) {
             *existing = entry;
         } else {
             self.saves.push(entry);
         }
+        if self.size() > STORE_BUDGET {
+            self.saves = before;
+            return Err(StoreFull);
+        }
+        Ok(())
+    }
+
+    pub fn size(&self) -> usize {
+        serde_json::to_string(self).map_or(usize::MAX, |text| text.len())
     }
 }
 
@@ -132,8 +154,8 @@ mod tests {
         d.add_member(0, 1, Stock::DEFAULT).unwrap();
         let mut store = Store::default();
         store.set_draft(&d);
-        store.save_as("我的第一座橋", &d);
-        store.save_as("我的第一座橋", &d);
+        store.save_as("我的第一座橋", &d).unwrap();
+        store.save_as("我的第一座橋", &d).unwrap();
         store.record(SiteId::Valley, 2, 150_000.0);
         store.record(SiteId::Valley, 1, 170_000.0);
         let text = serde_json::to_string(&store).unwrap();
@@ -155,6 +177,54 @@ mod tests {
         store.record_demolition(SiteId::Creek, 4);
         let back: Store = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
         assert_eq!(back.demolition_best(SiteId::Creek), Some(3));
+    }
+
+    #[test]
+    fn saves_and_drafts_written_as_json_before_still_open() {
+        let site = SiteId::Valley.site();
+        let mut d = Design::new(&site);
+        d.add_member(0, 1, Stock::DEFAULT).unwrap();
+        let json = serde_json::to_string(&share::to_json(&d)).unwrap();
+        let old = format!(
+            r#"{{"drafts":{{"valley":{json}}},"saves":[{{"name":"舊的","site":"valley","json":{json}}}],"stars":{{}},"best_cost":{{}},"last_site":null}}"#
+        );
+        let store: Store = serde_json::from_str(&old).expect("a store from v0.2.0 loads");
+        assert_eq!(store.saves[0].design(), Some(d.clone()));
+        assert_eq!(store.draft(SiteId::Valley), Some(d));
+    }
+
+    #[test]
+    fn saves_are_compressed_and_a_full_store_refuses_new_ones_without_losing_any() {
+        let big = critical_core::reference::at_the_limit();
+        let json = share::to_json(&big).len();
+        let code = share::encode(&big).len();
+        assert!(code * 3 < json, "{code} vs {json}");
+        let mut store = Store::default();
+        store.set_draft(&big);
+        store.record(SiteId::TwoSpan, 2, 400_000.0);
+        store.save_as("第 0 座", &big).unwrap();
+        let one = store.size();
+        store.save_as("第 1 座", &big).unwrap();
+        let entry = store.size() - one;
+        let mut kept = (STORE_BUDGET - one) / entry - 3;
+        store.saves.truncate(1);
+        for i in 1..kept {
+            let mut s = store.saves[0].clone();
+            s.name = format!("第 {i} 座");
+            store.saves.push(s);
+        }
+        while store.save_as(&format!("第 {kept} 座"), &big).is_ok() {
+            kept += 1;
+        }
+        assert!(kept >= 500, "only {kept} saves of the biggest design fit");
+        assert!(store.size() <= STORE_BUDGET);
+        assert_eq!(store.saves.len(), kept);
+        assert!(
+            store.save_as("第 0 座", &big).is_ok(),
+            "overwriting needs no room"
+        );
+        assert_eq!(store.draft(SiteId::TwoSpan), Some(big));
+        assert_eq!(store.stars(SiteId::TwoSpan), 2);
     }
 
     #[test]

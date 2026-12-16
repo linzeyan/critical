@@ -507,6 +507,7 @@ fn file_menu(app: &mut App, ui: &mut Ui) {
     ui.separator();
     if ui.button("另存新檔…").clicked() {
         app.dialogs.save_as = Some(String::new());
+        app.dialogs.save_error = None;
         ui.close();
     }
     let saves: Vec<(usize, String, String)> = app
@@ -530,7 +531,7 @@ fn file_menu(app: &mut App, ui: &mut Ui) {
         for (i, name, site) in saves {
             ui.horizontal(|ui| {
                 if ui.button(format!("{name}  ·  {site}")).clicked() {
-                    if let Ok(d) = critical_core::share::from_json(&app.store.saves[i].json) {
+                    if let Some(d) = app.store.saves[i].design() {
                         app.leave_test();
                         app.load_design(d);
                         app.toast(format!("已開啟「{name}」"), ToastKind::Info);
@@ -1402,14 +1403,24 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
             );
             edit.request_focus();
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if let Some(err) = &app.dialogs.save_error {
+                ui.label(RichText::new(format!("✕ {err}")).color(COMPRESSION));
+            }
             ui.horizontal(|ui| {
                 let ok = !name.trim().is_empty();
                 if (primary_button(ui, "儲存", ok).clicked() || enter) && ok {
                     let n = name.trim().to_string();
-                    app.store.save_as(&n, &app.design);
-                    app.dirty_store = true;
-                    app.toast(format!("已儲存「{n}」"), ToastKind::Info);
-                    keep = false;
+                    if app.store.save_as(&n, &app.design).is_ok() {
+                        app.dirty_store = true;
+                        app.dialogs.save_error = None;
+                        app.toast(format!("已儲存「{n}」"), ToastKind::Info);
+                        keep = false;
+                    } else {
+                        app.dialogs.save_error = Some(
+                            "存檔空間滿了，沒有儲存。按取消，到「檔案」選單刪掉幾份不用的存檔再存一次。"
+                                .to_string(),
+                        );
+                    }
                 }
                 if ui.button("取消").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     keep = false;

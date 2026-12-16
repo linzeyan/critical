@@ -231,10 +231,20 @@ fn regression_fb20261213d_every_dialog_fits_the_smallest_window() {
     let mut h = open(crate::MIN_SIZE);
     let window = Rect::from_min_size(Pos2::ZERO, crate::MIN_SIZE.into());
     type Show = fn(&mut App);
-    let dialogs: [(Show, &[&str]); 6] = [
+    let dialogs: [(Show, &[&str]); 7] = [
         (|a| a.dialogs.about = true, &["關閉"]),
         (
             |a| a.dialogs.save_as = Some(String::new()),
+            &["儲存", "取消"],
+        ),
+        (
+            |a| {
+                a.dialogs.save_as = Some("第一座".to_string());
+                a.dialogs.save_error = Some(
+                    "存檔空間滿了，沒有儲存。按取消，到「檔案」選單刪掉幾份不用的存檔再存一次。"
+                        .to_string(),
+                );
+            },
             &["儲存", "取消"],
         ),
         (
@@ -264,6 +274,48 @@ fn regression_fb20261213d_every_dialog_fits_the_smallest_window() {
         h.state_mut().dialogs = Default::default();
         h.run();
     }
+}
+
+#[test]
+fn a_full_store_keeps_the_save_dialog_open_and_says_how_to_make_room() {
+    let mut h = open(DESKTOP);
+    let big = critical_core::reference::at_the_limit();
+    h.state_mut().load_design(big.clone());
+    let store = &mut h.state_mut().store;
+    store.save_as("第 0 座", &big).unwrap();
+    let one = store.size();
+    store.save_as("第 1 座", &big).unwrap();
+    let entry = store.size() - one;
+    let mut i = (crate::store::STORE_BUDGET - one) / entry - 3;
+    for k in 2..i {
+        let mut s = store.saves[0].clone();
+        s.name = format!("第 {k} 座");
+        store.saves.push(s);
+    }
+    while h
+        .state_mut()
+        .store
+        .save_as(&format!("第 {i} 座"), &big)
+        .is_ok()
+    {
+        i += 1;
+    }
+    let count = h.state().store.saves.len();
+    h.state_mut().dialogs.save_as = Some("放不下的那座".to_string());
+    h.run();
+    h.get_by_label("儲存").click();
+    h.run();
+    assert_eq!(h.state().store.saves.len(), count, "nothing was saved");
+    assert!(h.state().dialogs.save_as.is_some(), "the dialog stays open");
+    assert!(
+        h.query_all_by_label_contains("存檔空間滿了")
+            .next()
+            .is_some(),
+        "the reason and the way out stay on screen"
+    );
+    h.get_by_label("取消").click();
+    h.run();
+    assert!(h.state().dialogs.save_as.is_none());
 }
 
 fn touch(h: &mut Harness<'static, App>, phase: TouchPhase, fingers: [Pos2; 2]) {
