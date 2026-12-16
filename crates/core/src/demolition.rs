@@ -221,21 +221,26 @@ fn cut_from(design: &Design, member: usize, at: Point, charge: Charge, count: u8
     }
 }
 
-pub fn notches(design: &Design, plan: &Plan) -> Vec<Notch> {
-    let mut out = vec![Notch::default(); design.members.len()];
+fn notch_of(design: &Design, plan: &Plan, member: usize) -> Notch {
+    let m = &design.members[member];
+    let mut out = Notch::default();
     for (&spot, stack) in plan {
         let at = spot.at(design);
-        for (i, m) in design.members.iter().enumerate() {
-            let d = segment_distance(at, design.joints[m.a], design.joints[m.b]);
-            for c in Charge::ALL {
-                let n = stack.count(c);
-                if n > 0 && d < c.radius() {
-                    out[i].0.push(cut_from(design, i, at, c, n));
-                }
+        let d = segment_distance(at, design.joints[m.a], design.joints[m.b]);
+        for c in Charge::ALL {
+            let n = stack.count(c);
+            if n > 0 && d < c.radius() {
+                out.0.push(cut_from(design, member, at, c, n));
             }
         }
     }
     out
+}
+
+pub fn notches(design: &Design, plan: &Plan) -> Vec<Notch> {
+    (0..design.members.len())
+        .map(|i| notch_of(design, plan, i))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,7 +251,18 @@ pub struct Effect {
 
 impl Effect {
     pub fn of(design: &Design, plan: &Plan) -> Effect {
-        let notches = notches(design, plan);
+        Effect::from_notches(design, notches(design, plan))
+    }
+
+    pub fn on(design: &Design, plan: &Plan, members: &[usize]) -> Effect {
+        let mut notches = vec![Notch::default(); design.members.len()];
+        for &i in members {
+            notches[i] = notch_of(design, plan, i);
+        }
+        Effect::from_notches(design, notches)
+    }
+
+    fn from_notches(design: &Design, notches: Vec<Notch>) -> Effect {
         let cut = (0..design.members.len())
             .filter(|&i| {
                 !notches[i].is_empty()
@@ -594,6 +610,28 @@ mod tests {
             .expect("a deep enough notch breaks the busiest member");
         assert!(first > 1, "a shallow notch leaves enough to carry the load");
         assert!(!breaks(first - 1));
+    }
+
+    #[test]
+    fn the_effect_on_some_members_matches_the_whole_plan_there() {
+        let d = Level::of(SiteId::Floodplain).design();
+        let plan: Plan = Spot::all(&d)
+            .into_iter()
+            .step_by(11)
+            .map(|s| (s, Stack::of(Charge::Small, 1)))
+            .collect();
+        let whole = effect(&d, &plan);
+        let some: Vec<usize> = (0..d.members.len()).step_by(3).collect();
+        let part = Effect::on(&d, &plan, &some);
+        for m in 0..d.members.len() {
+            if some.contains(&m) {
+                assert_eq!(part.notches[m], whole.notches[m]);
+                assert_eq!(part.is_cut(m), whole.is_cut(m));
+            } else {
+                assert!(part.notches[m].is_empty() && !part.is_cut(m));
+            }
+        }
+        assert!(!whole.cut.is_empty() && !whole.weakened().is_empty());
     }
 
     #[test]

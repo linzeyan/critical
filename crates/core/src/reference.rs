@@ -143,6 +143,43 @@ pub fn auto_size(
     a.passed().then_some(d)
 }
 
+pub fn at_the_limit() -> Design {
+    let site = SiteId::TwoSpan.site();
+    let mut d = Design::new(&site);
+    let stock = Stock::DEFAULT;
+    let mut rows: Vec<Vec<usize>> = vec![(0..site.deck_count()).collect()];
+    'fill: for level in 1..=6 {
+        let y = level as f64 * 1.5;
+        let below = rows.last().unwrap().clone();
+        let mut row = Vec::new();
+        for c in 0..=24 {
+            let Ok(j) = d.add_joint(&site, Point::new(c as f64 * 2.0, y)) else {
+                break 'fill;
+            };
+            let near = |k: usize| below[k.min(below.len() - 1)];
+            let (a, b) = if level == 1 {
+                let k = (c / 2).min(below.len() - 2);
+                (below[k], below[k + 1])
+            } else {
+                (near(c), if c == 0 { near(1) } else { near(c - 1) })
+            };
+            if d.add_member(j, a, stock).is_err() || d.add_member(j, b, stock).is_err() {
+                break 'fill;
+            }
+            row.push(j);
+        }
+        rows.push(row);
+    }
+    'extra: for row in &rows[1..] {
+        for w in row.windows(2) {
+            if d.add_member(w[0], w[1], stock).is_err() {
+                break 'extra;
+            }
+        }
+    }
+    d
+}
+
 pub fn reference(id: SiteId) -> Design {
     let site = id.site();
     let geometry = match id {
@@ -207,6 +244,7 @@ mod tests {
             "weak {}",
             crate::share::link_fragment(&warren(&site, 3.0, weak))
         );
+        println!("biggest {}", crate::share::link_fragment(&at_the_limit()));
         let mut unstable = warren(&site, 4.0, Stock::DEFAULT);
         let diagonal = unstable.find_member(3, 9).unwrap();
         unstable.remove_member(diagonal).unwrap();

@@ -317,14 +317,15 @@ impl Preview {
             plan.entry(spot).or_default().add(d.charge);
         }
         let stack = plan.get(&spot).copied().unwrap_or_default();
+        let reached: Vec<usize> = demolition::blast(&d.design, spot, &stack)
+            .iter()
+            .map(|h| h.member)
+            .collect();
         Preview {
             spot,
             reach: stack.reach(),
-            reached: demolition::blast(&d.design, spot, &stack)
-                .iter()
-                .map(|h| h.member)
-                .collect(),
-            effect: demolition::effect(&d.design, &plan),
+            effect: Effect::on(&d.design, &plan, &reached),
+            reached,
         }
     }
 
@@ -441,7 +442,7 @@ pub fn draw(p: &egui::Painter, app: &App, ui: &Ui, response: &Response) {
     if let Spot::Along { member, .. } = s {
         let stock = d.design.members[member].stock;
         lines.push(format!("{} mm", stock.label()));
-        let e = demolition::effect(&d.design, &d.plan);
+        let e = Effect::on(&d.design, &d.plan, &[member]);
         if !e.notches[member].is_empty() && !e.is_cut(member) {
             lines.push(format!(
                 "已切進 {} mm，切斷要 {} mm",
@@ -577,7 +578,9 @@ pub fn tools(app: &mut App, ui: &mut Ui) {
         }
     });
     let note = match target {
-        Target::Level => "這個場地的參考橋。達成目標就記成績，用的點數越少星越多。",
+        Target::Level => {
+            "這個場地的爆破關卡橋：每格都有交叉斜桿，單獨一顆小號炸不垮。達成目標就記成績，用的點數越少星越多。"
+        }
         Target::Sandbox => "你畫的設計，複製一份來炸，不會改到原本的設計，也不計分。",
     };
     ui.label(

@@ -1,7 +1,7 @@
 use crate::design::Design;
 use crate::geom::Point;
 use crate::lu::Lu;
-use crate::material::{Phi, Stock, column_strength, interaction};
+use crate::material::{Phi, column_strength, interaction};
 use crate::notch::{Net, Notch, integrate};
 use crate::site::{PANEL, Site, Support};
 
@@ -113,17 +113,49 @@ impl Demand {
         (self.start + self.end) / 2.0
     }
 
-    fn ratio(&self, stock: &Stock, length: f64, phi: Phi) -> f64 {
-        stock
-            .utilization_with(length, self.start, self.moment, phi)
-            .max(stock.utilization_with(length, self.end, self.moment, phi))
+    fn ratio(&self, strength: &Strength, phi: Phi) -> f64 {
+        strength
+            .ratio(self.start, self.moment, phi)
+            .max(strength.ratio(self.end, self.moment, phi))
     }
 }
 
-#[derive(Clone, Debug)]
-struct Notched {
-    sections: Vec<(f64, Net)>,
+#[derive(Clone, Copy, Debug)]
+struct Strength {
+    squash: f64,
+    crush: f64,
+    plastic: f64,
     euler: f64,
+}
+
+impl Strength {
+    fn of(fy: f64, area: f64, plastic: f64, euler: f64) -> Strength {
+        let squash = fy * area;
+        Strength {
+            squash,
+            crush: column_strength(squash, squash / euler),
+            plastic: fy * plastic,
+            euler,
+        }
+    }
+
+    fn ratio(&self, axial: f64, moment: f64, phi: Phi) -> f64 {
+        if self.squash <= 0.0 {
+            return f64::INFINITY;
+        }
+        let (p, m) = if axial >= 0.0 {
+            (axial / (phi.tension * self.squash), moment.abs())
+        } else {
+            if -axial >= self.euler {
+                return f64::INFINITY;
+            }
+            (
+                -axial / (phi.compression * self.crush),
+                moment.abs() / (1.0 + axial / self.euler),
+            )
+        };
+        interaction(p, m / (phi.flexure * self.plastic))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -134,11 +166,11 @@ pub(crate) struct Element {
     pub c: f64,
     pub s: f64,
     pub l: f64,
-    pub stock: Stock,
     pub k: [Local; 6],
     axial_unit: Local,
     transverse_unit: Local,
-    notched: Option<Notched>,
+    strength: Strength,
+    notched: Option<Vec<(f64, Strength)>>,
 }
 
 fn prismatic(l: f64, ea: f64, ei: f64) -> [Local; 6] {
@@ -168,6 +200,19 @@ fn uniform_load(l: f64, pa: f64, pt: f64) -> Local {
     ]
 }
 
+fn compliance(l: f64, x: f64, ea: f64, ei: f64) -> [f64; 6] {
+    let r = l - x;
+    [
+        1.0 / ea,
+        r / ea,
+        1.0 / ei,
+        r / ei,
+        r * r / ei,
+        r * r * r / ei,
+    ]
+}
+
+#[cfg(test)]
 fn flexible(
     l: f64,
     pa: f64,
@@ -175,18 +220,15 @@ fn flexible(
     breaks: &[f64],
     rigidity: impl Fn(f64) -> (f64, f64),
 ) -> ([Local; 6], Local) {
-    let [a0, a1, b0, b1, b2, b3] = integrate(breaks, |x| {
+    let c = integrate(breaks, |x| {
         let (ea, ei) = rigidity(x);
-        let r = l - x;
-        [
-            1.0 / ea,
-            r / ea,
-            1.0 / ei,
-            r / ei,
-            r * r / ei,
-            r * r * r / ei,
-        ]
+        compliance(l, x, ea, ei)
     });
+    from_compliance(l, c, pa, pt)
+}
+
+fn from_compliance(l: f64, c: [f64; 6], pa: f64, pt: f64) -> ([Local; 6], Local) {
+    let [a0, a1, b0, b1, b2, b3] = c;
     let det = b2 * b0 - b1 * b1;
     let kbb = [
         [1.0 / a0, 0.0, 0.0],
@@ -242,6 +284,13 @@ impl Element {
         let props = m.stock.material.props();
         let e = props.e;
         let section = m.stock.section;
+        let fy = props.fy;
+        let strength = Strength::of(
+            fy,
+            section.area(),
+            section.plastic_modulus(),
+            m.stock.euler_load(l),
+        );
         let (k, axial_unit, transverse_unit, notched) = if notch.is_empty() {
             (
                 prismatic(l, e * section.area(), e * section.inertia()),
@@ -252,24 +301,33 @@ impl Element {
         } else {
             let net = |x: f64| Net::of(&section, notch.depth(x));
             let breaks = notch.breaks(l);
-            let rigidity = |x: f64| {
-                let n = net(x);
-                (e * n.area, e * n.inertia)
-            };
-            let (k, axial_unit) = flexible(l, 1.0, 0.0, &breaks, rigidity);
-            let (_, transverse_unit) = flexible(l, 0.0, 1.0, &breaks, rigidity);
             let pi = std::f64::consts::PI;
-            let [bend] = integrate(&breaks, |x| {
-                [e * net(x).inertia * (pi * x / l).sin().powi(2)]
+            let [a0, a1, b0, b1, b2, b3, bend] = integrate(&breaks, |x| {
+                let n = net(x);
+                let [a0, a1, b0, b1, b2, b3] = compliance(l, x, e * n.area, e * n.inertia);
+                [
+                    a0,
+                    a1,
+                    b0,
+                    b1,
+                    b2,
+                    b3,
+                    e * n.inertia * (pi * x / l).sin().powi(2),
+                ]
             });
+            let c = [a0, a1, b0, b1, b2, b3];
+            let (k, axial_unit) = from_compliance(l, c, 1.0, 0.0);
+            let (_, transverse_unit) = from_compliance(l, c, 0.0, 1.0);
             let euler = pi * pi * (2.0 / l * bend) / (l * l);
-            let sections = notch.samples(l).into_iter().map(|x| (x, net(x))).collect();
-            (
-                k,
-                axial_unit,
-                transverse_unit,
-                Some(Notched { sections, euler }),
-            )
+            let sections = notch
+                .samples(l)
+                .into_iter()
+                .map(|x| {
+                    let n = net(x);
+                    (x, Strength::of(fy, n.area, n.plastic, euler))
+                })
+                .collect();
+            (k, axial_unit, transverse_unit, Some(sections))
         };
         Element {
             index,
@@ -278,10 +336,10 @@ impl Element {
             c,
             s,
             l,
-            stock: m.stock,
             k,
             axial_unit,
             transverse_unit,
+            strength,
             notched,
         }
     }
@@ -324,39 +382,22 @@ impl Element {
     }
 
     pub(crate) fn ratio(&self, end: End, pa: f64, pt: f64, phi: Phi) -> f64 {
-        let Some(notched) = &self.notched else {
-            return self.demand(end, pa, pt).ratio(&self.stock, self.l, phi);
+        let Some(sections) = &self.notched else {
+            return self.demand(end, pa, pt).ratio(&self.strength, phi);
         };
-        let fy = self.stock.material.props().fy;
-        let pe = notched.euler;
-        let check = |x: f64, s: &Net| {
-            if s.area <= 0.0 {
-                return f64::INFINITY;
-            }
+        let check = |x: f64, s: &Strength| {
             let n = end.n - pa * x;
-            let m = (end.m + end.v * x + pt * x * x / 2.0).abs();
-            let squash = fy * s.area;
-            let (p, m) = if n >= 0.0 {
-                (n / (phi.tension * squash), m)
-            } else {
-                if -n >= pe {
-                    return f64::INFINITY;
-                }
-                let pn = column_strength(squash, squash / pe);
-                (-n / (phi.compression * pn), m / (1.0 + n / pe))
-            };
-            interaction(p, m / (phi.flexure * fy * s.plastic))
+            let m = end.m + end.v * x + pt * x * x / 2.0;
+            s.ratio(n, m, phi)
         };
-        let mut worst = notched
-            .sections
+        let mut worst = sections
             .iter()
             .map(|(x, s)| check(*x, s))
             .fold(0.0, f64::max);
         if pt != 0.0 {
             let x = -end.v / pt;
             if x > 0.0 && x < self.l {
-                let at = notched
-                    .sections
+                let at = sections
                     .iter()
                     .min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()))
                     .map(|(_, s)| *s)
@@ -686,7 +727,7 @@ impl Analysis {
                     r.max_compression = r.max_compression.max(-axial);
                 }
                 r.max_moment = r.max_moment.max(demand.moment);
-                let u = demand.ratio(&e.stock, e.l, Phi::CODE);
+                let u = demand.ratio(&e.strength, Phi::CODE);
                 if u > r.ratio {
                     r.ratio = u;
                     r.critical_position = pi;
@@ -1037,7 +1078,10 @@ mod tests {
                         "{id:?} member {i} at {front} m: {got} vs {}",
                         n.mid()
                     );
-                    let want = n.ratio(&e.stock, e.l, Phi::CODE);
+                    let stock = design.members[i].stock;
+                    let want = stock
+                        .utilization(e.l, n.start, n.moment)
+                        .max(stock.utilization(e.l, n.end, n.moment));
                     assert!((a.ratio(i, pi) - want).abs() <= 1e-9 * want.max(1.0));
                 }
                 let (u, _) = solve(&design, &site, &loads);
@@ -1465,54 +1509,5 @@ mod tests {
         add_truck(&mut partial, &site, 2.0, false);
         let total: f64 = partial.iter().map(|p| -p.y).sum();
         assert!((total - 17.5).abs() < 1e-9, "only the front axle is on");
-    }
-
-    #[test]
-    #[ignore = "timing probe: cargo test --release -p critical-core analysis_cost_near_the_size_limit -- --ignored --nocapture"]
-    fn analysis_cost_near_the_size_limit() {
-        let site = SiteId::TwoSpan.site();
-        let mut d = Design::new(&site);
-        let stock = Stock::DEFAULT;
-        let mut rows: Vec<Vec<usize>> = vec![(0..site.deck_count()).collect()];
-        for level in 1..=5 {
-            let y = level as f64 * 1.5;
-            let below = rows.last().unwrap().clone();
-            let mut row = Vec::new();
-            for c in 0..=24 {
-                let j = d.add_joint(&site, Point::new(c as f64 * 2.0, y)).unwrap();
-                let near = |k: usize| below[k.min(below.len() - 1)];
-                let (a, b) = if level == 1 {
-                    let k = (c / 2).min(below.len() - 2);
-                    (below[k], below[k + 1])
-                } else {
-                    (near(c), if c == 0 { near(1) } else { near(c - 1) })
-                };
-                d.add_member(j, a, stock).unwrap();
-                d.add_member(j, b, stock).unwrap();
-                row.push(j);
-            }
-            rows.push(row);
-        }
-        'extra: for row in &rows[1..] {
-            for w in row.windows(2) {
-                if d.add_member(w[0], w[1], stock).is_err() {
-                    break 'extra;
-                }
-            }
-        }
-        let start = std::time::Instant::now();
-        let runs = 5;
-        let mut a = Analysis::run(&d, &site);
-        for _ in 1..runs {
-            a = Analysis::run(&d, &site);
-        }
-        let ms = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
-        println!(
-            "joints {} members {} stable {} positions {}: {ms:.1} ms per Analysis::run",
-            d.joints.len(),
-            d.members.len(),
-            a.is_stable(),
-            a.positions.len()
-        );
     }
 }

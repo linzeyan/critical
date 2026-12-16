@@ -891,3 +891,165 @@ fn on_a_phone_the_cost_of_an_expensive_design_stays_clear_of_every_button() {
         );
     }
 }
+
+fn frame_times(
+    label: &str,
+    h: &mut Harness<'static, App>,
+    frames: usize,
+    mut each: impl FnMut(&mut Harness<'static, App>, usize) -> bool,
+) {
+    let mut v = Vec::new();
+    for i in 0..frames {
+        if !each(h, i) {
+            break;
+        }
+        let t = std::time::Instant::now();
+        h.step();
+        v.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    println!(
+        "{label}: {n} frames, mean {:.2} ms, p99 {:.2} ms, max {:.2} ms",
+        v.iter().sum::<f64>() / n as f64,
+        v[((n as f64 * 0.99) as usize).min(n - 1)],
+        v[n - 1]
+    );
+}
+
+#[test]
+#[ignore = "load test: cargo test --release -p critical frame_cost -- --ignored --nocapture"]
+fn frame_cost_at_the_limit() {
+    use critical_core::demolition::{Charge, Spot};
+    let mut h = open(DESKTOP);
+    let d = critical_core::reference::at_the_limit();
+    h.state_mut().load_design(d.clone());
+    h.run();
+    let rect = Rect::from_min_max(pos2(320.0, 160.0), pos2(1040.0, 700.0));
+    frame_times(
+        "design, pointer sweeping the canvas",
+        &mut h,
+        240,
+        |h, i| {
+            let t = i as f32 / 240.0;
+            h.hover_at(rect.lerp_inside(vec2(t, 0.5 + 0.3 * (t * 12.0).sin())));
+            true
+        },
+    );
+    h.state_mut().start_test();
+    frame_times("test run playback", &mut h, 2000, |h, _| {
+        !h.state().test.as_ref().is_some_and(|t| t.finished)
+    });
+    h.state_mut().leave_test();
+    h.state_mut()
+        .start_demolish(crate::demolish::Target::Sandbox);
+    let spots = Spot::all(&h.state().demolition.as_ref().unwrap().design);
+    for &s in spots.iter().step_by(3) {
+        h.state_mut().add_charge(s, Charge::Small);
+    }
+    let pick = spots[spots.len() / 2];
+    let at = h.state().camera.to_screen(pick.at(&d));
+    h.state_mut().tap_spot(pick);
+    frame_times(
+        &format!("sandbox, {} charges, hovering one", spots.len() / 3),
+        &mut h,
+        120,
+        |h, i| {
+            h.hover_at(at + vec2((i % 3) as f32, 0.0));
+            true
+        },
+    );
+    h.state_mut().detonate();
+    frame_times("sandbox blast playback", &mut h, 2000, |h, _| {
+        h.state()
+            .demolition
+            .as_ref()
+            .unwrap()
+            .blast
+            .as_ref()
+            .is_some_and(|b| b.verdict.is_none())
+    });
+    for id in [SiteId::Floodplain, SiteId::Stayed] {
+        h.state_mut().leave_test();
+        h.state_mut().site = id.site();
+        h.state_mut().start_demolish(crate::demolish::Target::Level);
+        let spots = Spot::all(&h.state().demolition.as_ref().unwrap().design);
+        for &s in spots.iter().step_by(9) {
+            h.state_mut().add_charge(s, Charge::Small);
+        }
+        h.state_mut().detonate();
+        frame_times(
+            &format!("{id:?} level, {} charges, blast playback", spots.len() / 9),
+            &mut h,
+            2000,
+            |h, _| {
+                h.state()
+                    .demolition
+                    .as_ref()
+                    .unwrap()
+                    .blast
+                    .as_ref()
+                    .is_some_and(|b| b.verdict.is_none())
+            },
+        );
+    }
+}
+
+fn rss_mb() -> f64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        / 1024.0
+}
+
+#[test]
+#[ignore = "load test: cargo test --release -p critical memory_stays_flat -- --ignored --nocapture"]
+fn memory_stays_flat_over_many_runs_and_blasts() {
+    use critical_core::demolition::{Charge, Spot};
+    let mut h = open(DESKTOP);
+    let big = critical_core::reference::at_the_limit();
+    let start = rss_mb();
+    for round in 1..=6 {
+        for _ in 0..5 {
+            h.state_mut().load_design(big.clone());
+            h.state_mut().start_test();
+            for _ in 0..400 {
+                if h.state().test.as_ref().is_some_and(|t| t.finished) {
+                    break;
+                }
+                h.step();
+            }
+            h.state_mut().leave_test();
+            h.state_mut().site = SiteId::Stayed.site();
+            h.state_mut().start_demolish(crate::demolish::Target::Level);
+            h.state_mut().add_charge(Spot::Joint(10), Charge::Small);
+            h.state_mut().add_charge(Spot::Joint(25), Charge::Small);
+            h.state_mut().detonate();
+            for _ in 0..400 {
+                if h.state()
+                    .demolition
+                    .as_ref()
+                    .unwrap()
+                    .blast
+                    .as_ref()
+                    .is_some_and(|b| b.verdict.is_some())
+                {
+                    break;
+                }
+                h.step();
+            }
+            h.state_mut().leave_test();
+            h.state_mut().site = SiteId::TwoSpan.site();
+        }
+        println!(
+            "round {round}: rss {:.0} MB (start {start:.0} MB), undo {}",
+            rss_mb(),
+            h.state().undo.len()
+        );
+    }
+}

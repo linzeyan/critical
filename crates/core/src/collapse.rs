@@ -291,8 +291,9 @@ impl Collapse {
             let q = self.weight[i];
             let (pa, pt) = (-q * sn, -q * cn);
             let load = e.load(pa, pt);
+            let k = &e.k;
             let elastic: [f64; 6] =
-                std::array::from_fn(|r| (0..6).map(|c| e.k[r][c] * d[c]).sum::<f64>() - load[r]);
+                std::array::from_fn(|r| k[r][2] * d[2] + k[r][3] * d[3] + k[r][5] * d[5] - load[r]);
             if e.ratio(End::of(&elastic), pa, pt, Phi::NOMINAL) > 1.0 {
                 self.elements[i] = None;
                 self.broken[i] = Some(self.time);
@@ -300,8 +301,9 @@ impl Collapse {
                 force[b].y -= self.lumped[i];
                 continue;
             }
+            let beta = self.beta;
             let f: [f64; 6] = std::array::from_fn(|r| {
-                elastic[r] + self.beta * (0..6).map(|c| e.k[r][c] * rate[c]).sum::<f64>()
+                elastic[r] + beta * (k[r][2] * rate[2] + k[r][3] * rate[3] + k[r][5] * rate[5])
             });
             let g = rotate(cn, sn, f);
             force[a] = force[a] - Point::new(g[0], g[1]);

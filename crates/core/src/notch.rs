@@ -49,12 +49,11 @@ impl Notch {
 
     pub fn samples(&self, length: f64) -> Vec<f64> {
         let breaks = self.breaks(length);
-        let mut out = vec![0.0];
-        for w in breaks.windows(2) {
-            for k in 1..=SAMPLES {
-                out.push(w[0] + (w[1] - w[0]) * k as f64 / SAMPLES as f64);
-            }
-        }
+        let mut out: Vec<f64> = breaks.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+        out.extend(&breaks);
+        out.extend((1..SAMPLES).map(|k| length * k as f64 / SAMPLES as f64));
+        out.sort_by(f64::total_cmp);
+        out.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         out
     }
 
@@ -70,7 +69,7 @@ impl Notch {
     }
 }
 
-pub const SAMPLES: usize = 32;
+pub const SAMPLES: usize = 64;
 
 pub fn sever_depth(section: &Section) -> f64 {
     match section.shape {
@@ -112,13 +111,15 @@ pub fn integrate<const N: usize>(breaks: &[f64], f: impl Fn(f64) -> [f64; N]) ->
     let g = (0.6f64).sqrt();
     let nodes = [(-g, 5.0 / 9.0), (0.0, 8.0 / 9.0), (g, 5.0 / 9.0)];
     let mut out = [0.0; N];
+    let span = breaks.last().copied().unwrap_or(0.0) - breaks.first().copied().unwrap_or(0.0);
     for w in breaks.windows(2) {
         let (a, b) = (w[0], w[1]);
         if b <= a {
             continue;
         }
-        let h = (b - a) / CELLS as f64;
-        for i in 0..CELLS {
+        let cells = ((b - a) / span * CELLS as f64).ceil().max(1.0) as usize;
+        let h = (b - a) / cells as f64;
+        for i in 0..cells {
             let mid = a + (i as f64 + 0.5) * h;
             for (t, weight) in nodes {
                 let v = f(mid + t * h / 2.0);
@@ -131,7 +132,7 @@ pub fn integrate<const N: usize>(breaks: &[f64], f: impl Fn(f64) -> [f64; N]) ->
     out
 }
 
-const CELLS: usize = 8;
+const CELLS: usize = 64;
 
 #[cfg(test)]
 mod tests {
