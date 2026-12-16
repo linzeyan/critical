@@ -381,10 +381,22 @@ fn tap(h: &mut Harness<'static, App>, at: Point) {
     h.step();
 }
 
-fn charge_member(h: &mut Harness<'static, App>, member: usize) {
+fn charge_spot(h: &mut Harness<'static, App>, spot: critical_core::demolition::Spot) {
     let d = &h.state().demolition.as_ref().expect("in demolition").design;
-    let mid = crate::demolish::member_mid(d, member);
-    tap(h, mid);
+    let at = spot.at(d);
+    tap(h, at);
+}
+
+fn mid_of(h: &Harness<'static, App>, member: usize) -> critical_core::demolition::Spot {
+    let d = &h.state().demolition.as_ref().unwrap().design;
+    let m = &d.members[member];
+    let mid = d.joints[m.a].lerp(d.joints[m.b], 0.5);
+    critical_core::demolition::Spot::on_member(d, member, mid)
+}
+
+fn press(h: &mut Harness<'static, App>, label: &str) {
+    h.get_by_label(label).click();
+    h.run();
 }
 
 fn detonate_and_wait(h: &mut Harness<'static, App>) -> bool {
@@ -406,7 +418,7 @@ fn detonate_and_wait(h: &mut Harness<'static, App>) -> bool {
 
 #[test]
 fn charges_placed_on_the_creek_level_bring_it_down_and_the_fewest_points_are_saved() {
-    use critical_core::demolition::{Charge, Level};
+    use critical_core::demolition::{self, Charge, Level, Spot};
     let mut h = open(DESKTOP);
     h.get_by_label("爆破").click();
     h.run();
@@ -420,16 +432,17 @@ fn charges_placed_on_the_creek_level_bring_it_down_and_the_fewest_points_are_sav
         assert_eq!(
             d.design,
             level.design(),
-            "the level is the reference bridge"
+            "the level is its demolition bridge"
         );
         assert_eq!(d.charge, Charge::Small);
     }
 
-    charge_member(&mut h, 8);
+    let spot = mid_of(&h, 8);
+    charge_spot(&mut h, spot);
     assert_eq!(h.state().demolition.as_ref().unwrap().plan.len(), 1);
     assert!(
         !detonate_and_wait(&mut h),
-        "one small charge in mid-span leaves the end panels hanging"
+        "the level bridge is built to survive any one small charge"
     );
     h.get_by_label("沒有達成目標");
     assert_eq!(h.state().store.demolition_best(SiteId::Creek), None);
@@ -442,19 +455,48 @@ fn charges_placed_on_the_creek_level_bring_it_down_and_the_fewest_points_are_sav
     let thick = {
         let d = &h.state().demolition.as_ref().unwrap().design;
         (0..d.members.len())
-            .find(|&m| !Charge::Small.cuts(&d.members[m].stock))
+            .find(|&m| {
+                let mid = d.joints[d.members[m].a].lerp(d.joints[d.members[m].b], 0.5);
+                let plan = demolition::Plan::from([(
+                    Spot::on_member(d, m, mid),
+                    demolition::Stack::of(Charge::Small, 1),
+                )]);
+                demolition::effect(d, &plan).weakened() == [m]
+            })
             .unwrap()
     };
-    charge_member(&mut h, thick);
+    let spot = mid_of(&h, thick);
+    charge_spot(&mut h, spot);
+    {
+        let d = h.state().demolition.as_ref().unwrap();
+        assert_eq!(
+            d.plan[&spot].count(Charge::Small),
+            1,
+            "any charge goes anywhere"
+        );
+        assert_eq!(d.selected, Some(spot), "the new charge opens its card");
+        assert!(demolition::cut_members(&d.design, &d.plan).is_empty());
+    }
+    h.get_by_label("削弱 1 根，還沒切斷");
+    press(&mut h, "多一顆小號");
+    press(&mut h, "多一顆大號");
+    {
+        let d = h.state().demolition.as_ref().unwrap();
+        assert_eq!(d.plan[&spot].count(Charge::Small), 2);
+        assert!(demolition::cut_members(&d.design, &d.plan).contains(&thick));
+    }
+    press(&mut h, "少一顆大號");
+    press(&mut h, "拿掉這處的炸藥");
+    assert!(h.state().demolition.as_ref().unwrap().plan.is_empty());
     assert!(
-        h.state().demolition.as_ref().unwrap().plan.is_empty(),
-        "a small charge is refused on a member it cannot cut"
+        h.query_by_label("拿掉這處的炸藥").is_none(),
+        "the card closes"
     );
 
-    charge_member(&mut h, 0);
-    charge_member(&mut h, 15);
+    charge_spot(&mut h, Spot::Joint(2));
+    charge_spot(&mut h, Spot::Joint(0));
     let plan = h.state().demolition.as_ref().unwrap().plan.clone();
-    assert_eq!(plan.values().map(|c| c.points()).sum::<u32>(), level.par);
+    assert_eq!(demolition::points(&plan), level.par);
     assert!(detonate_and_wait(&mut h), "the known two-point plan wins");
     h.get_by_label("目標達成");
     assert_eq!(
@@ -726,8 +768,12 @@ fn on_a_phone_the_demolition_controls_fit_without_overlap_before_and_after_the_b
             "without the tools panel the charge size is picked from the bar"
         );
 
-        charge_member(&mut h, 0);
-        charge_member(&mut h, 15);
+        charge_spot(&mut h, critical_core::demolition::Spot::Joint(5));
+        charge_spot(&mut h, critical_core::demolition::Spot::Joint(0));
+        assert_reachable(
+            &rects_of(&h, &["節點，3 根桿件交會", "拿掉這處的炸藥"]),
+            size,
+        );
         assert!(detonate_and_wait(&mut h));
         let mut after = rects_of(&h, &top);
         after.extend(

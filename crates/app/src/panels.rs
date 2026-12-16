@@ -880,6 +880,7 @@ fn member_details(app: &mut App, ui: &mut Ui, m: usize) {
         "容許壓力 φPn",
         format!("{:.0} kN", r.compression_capacity),
     );
+    kv(ui, "容許彎矩 φMn", format!("{:.0} kN·m", r.moment_capacity));
 
     ui.add_space(8.0);
     if !analysis.is_stable() {
@@ -888,6 +889,7 @@ fn member_details(app: &mut App, ui: &mut Ui, m: usize) {
     }
     kv(ui, "最大拉力", format!("{:.0} kN", r.max_tension));
     kv(ui, "最大壓力", format!("{:.0} kN", r.max_compression));
+    kv(ui, "最大彎矩", format!("{:.1} kN·m", r.max_moment));
     let (icon, color) = if r.ratio > 1.0 {
         ("✕ 超載", COMPRESSION)
     } else {
@@ -900,12 +902,16 @@ fn member_details(app: &mut App, ui: &mut Ui, m: usize) {
     });
     let tension_governs =
         r.max_tension / r.tension_capacity >= r.max_compression / r.compression_capacity;
+    let bending_governs = r.max_moment / r.moment_capacity
+        >= (r.max_tension / r.tension_capacity).max(r.max_compression / r.compression_capacity);
     let why = if r.ratio <= 1.0 {
         if r.ratio < 0.4 {
             "還有很多餘裕，可以試試更小的斷面省錢。"
         } else {
             "受力在容許範圍內。"
         }
+    } else if bending_governs {
+        "彎矩太大：節點是剛接的，桿件會跟著彎。加大斷面，或加斜桿讓力改走軸向。"
     } else if tension_governs {
         "拉力超過容許值：加大斷面或改用更強的鋼。"
     } else if stock.slenderness_lambda(len) > 2.25 {
@@ -1062,7 +1068,7 @@ fn joint_details(app: &mut App, ui: &mut Ui, j: usize) {
         let front = app.test.as_ref().map(|t| t.front);
         let reactions = app
             .analysis
-            .reactions_at(&app.design, &app.site, front.unwrap_or(-100.0));
+            .reactions_at(&app.site, front.unwrap_or(-100.0));
         if let Some((_, r)) = reactions.iter().find(|(k, _)| *k == j) {
             ui.add_space(6.0);
             let label = if front.is_some() {

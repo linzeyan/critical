@@ -48,7 +48,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let cursor = match (app.mode, app.tool, &app.drag) {
             (_, _, Some(Drag::Pan)) => egui::CursorIcon::Grabbing,
             (Mode::Design, Tool::Joint | Tool::Member, _) => egui::CursorIcon::Crosshair,
-            (Mode::Demolish, _, _) if crate::demolish::hovering_member(app, &response) => {
+            (Mode::Demolish, _, _) if crate::demolish::hovering_spot(app, &response) => {
                 egui::CursorIcon::PointingHand
             }
             _ => egui::CursorIcon::Default,
@@ -1102,7 +1102,7 @@ fn test(p: &egui::Painter, app: &mut App, ui: &Ui) {
         let pa = cam.to_screen(joints[m.a]);
         let pb = cam.to_screen(joints[m.b]);
         let n = a.force_at(i, front);
-        let ratio = a.ratio_of(i, n);
+        let ratio = a.ratio_at(i, front);
         let w = 2.0 + 13.0 * (n.abs() / reference) as f32;
         let w = w * (cam.scale / 22.0).sqrt().clamp(0.7, 1.6);
         let mut color = mix(
@@ -1147,7 +1147,7 @@ fn test(p: &egui::Painter, app: &mut App, ui: &Ui) {
         p.galley(r.min + vec2(4.0, 1.5), galley, GRAPHITE);
     }
     if t.show_values {
-        for (j, r) in a.reactions_at(d, &app.site, front) {
+        for (j, r) in a.reactions_at(&app.site, front) {
             let base = cam.to_screen(app.site.fixed[j].at);
             let tip = base + vec2(0.0, 26.0);
             let tail = tip + vec2(0.0, 34.0);

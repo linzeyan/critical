@@ -6,6 +6,7 @@ pub mod design;
 pub mod geom;
 mod lu;
 pub mod material;
+pub mod notch;
 pub mod reference;
 pub mod share;
 pub mod site;

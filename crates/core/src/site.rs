@@ -313,12 +313,12 @@ impl Site {
 
     fn with_thresholds(mut self) -> Site {
         let (reference, challenge) = match self.id {
-            SiteId::Creek => (107_000.0, 95_000.0),
-            SiteId::Valley => (158_000.0, 139_000.0),
-            SiteId::Floodplain => (192_000.0, 171_000.0),
-            SiteId::TwoSpan => (189_000.0, 167_000.0),
-            SiteId::Arch => (194_000.0, 168_000.0),
-            SiteId::Stayed => (215_000.0, 177_000.0),
+            SiteId::Creek => (106_000.0, 94_500.0),
+            SiteId::Valley => (163_000.0, 145_000.0),
+            SiteId::Floodplain => (201_000.0, 177_000.0),
+            SiteId::TwoSpan => (194_000.0, 169_000.0),
+            SiteId::Arch => (199_000.0, 177_000.0),
+            SiteId::Stayed => (231_000.0, 188_000.0),
         };
         self.reference_cost = reference;
         self.challenge_cost = challenge;

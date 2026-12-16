@@ -1,8 +1,9 @@
-use critical_core::demolition::{self, Charge, FALL_DROP, Goal, Level, Plan, STEP, Verdict};
+use critical_core::demolition::{
+    self, Charge, Effect, FALL_DROP, Goal, Level, Plan, STEP, Spot, Stack, Verdict,
+};
 use critical_core::{Collapse, Design, Point, Shape, SiteId};
 use egui::{
-    Align, Align2, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Stroke, Ui, pos2,
-    vec2,
+    Align, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Stroke, Ui, pos2, vec2,
 };
 
 use crate::app::{App, Mode, ToastKind};
@@ -12,6 +13,7 @@ use crate::theme::{self, *};
 use crate::view::Camera;
 
 const PICK: f32 = 12.0;
+const JOINT_PICK: f32 = 11.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -33,6 +35,7 @@ pub struct Demolition {
     pub level: Option<Level>,
     pub plan: Plan,
     pub charge: Charge,
+    pub selected: Option<Spot>,
     pub blast: Option<Blast>,
 }
 
@@ -58,15 +61,34 @@ fn charge_mark(c: Charge) -> &'static str {
     }
 }
 
+fn mm(v: f64) -> String {
+    let s = format!("{:.2}", v * 1000.0);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 fn limit_text(c: Charge) -> String {
-    if c.limit().is_finite() {
-        format!(
-            "切斷容許拉力 ≤ {} 的桿件",
-            money(c.limit()).trim_start_matches('$')
-        )
-    } else {
-        "什麼桿件都切得斷".to_string()
-    }
+    format!("切深 {} mm，{} m 外減到零", mm(c.depth()), c.radius())
+}
+
+pub fn stack_text(stack: &Stack) -> String {
+    let parts: Vec<String> = Charge::ALL
+        .iter()
+        .filter(|&&c| stack.count(c) > 0)
+        .map(|&c| match stack.count(c) {
+            1 => charge_mark(c).to_string(),
+            n => format!("{}×{n}", charge_mark(c)),
+        })
+        .collect();
+    parts.join(" ")
+}
+
+fn plan_text(plan: &Plan) -> String {
+    format!(
+        "{} 處 {} 顆，共 {} 點",
+        plan.len(),
+        demolition::charges(plan),
+        demolition::points(plan)
+    )
 }
 
 impl App {
@@ -90,37 +112,78 @@ impl App {
             level,
             plan: Plan::new(),
             charge,
+            selected: None,
             blast: None,
         });
         self.mode = Mode::Demolish;
     }
 
-    pub fn place_charge(&mut self, member: usize) {
+    pub fn tap_spot(&mut self, spot: Spot) {
         let Some(d) = &mut self.demolition else {
             return;
         };
         if !d.armed() {
             return;
         }
-        let Some(m) = d.design.members.get(member) else {
+        if d.plan.contains_key(&spot) {
+            d.selected = Some(spot);
+        } else {
+            let charge = d.charge;
+            self.add_charge(spot, charge);
+        }
+    }
+
+    pub fn add_charge(&mut self, spot: Spot, charge: Charge) {
+        let Some(d) = &mut self.demolition else {
             return;
         };
-        if d.plan.get(&member) == Some(&d.charge) {
-            d.plan.remove(&member);
+        if !d.armed() {
             return;
         }
-        if !d.charge.cuts(&m.stock) {
-            let need = Charge::needed(&m.stock);
+        d.selected = Some(spot);
+        if !d.plan.entry(spot).or_default().add(charge) {
             let text = format!(
-                "{}炸藥切不斷這根（容許拉力 {} kN），要{}",
-                charge_name(d.charge),
-                money(m.stock.tension_capacity()).trim_start_matches('$'),
-                charge_name(need)
+                "同一個位置最多放 {} 顆{}",
+                demolition::STACK_MAX,
+                charge_name(charge)
             );
             self.toast(text, ToastKind::Warn);
+        }
+    }
+
+    pub fn remove_charge(&mut self, spot: Spot, charge: Option<Charge>) {
+        let Some(d) = &mut self.demolition else {
+            return;
+        };
+        if !d.armed() {
             return;
         }
-        d.plan.insert(member, d.charge);
+        let current = d.charge;
+        let Some(stack) = d.plan.get_mut(&spot) else {
+            return;
+        };
+        let c = charge
+            .filter(|&c| stack.count(c) > 0)
+            .or_else(|| (stack.count(current) > 0).then_some(current))
+            .or_else(|| Charge::ALL.into_iter().rfind(|&c| stack.count(c) > 0));
+        if let Some(c) = c {
+            stack.remove(c);
+        }
+        if stack.is_empty() {
+            d.plan.remove(&spot);
+            if d.selected == Some(spot) {
+                d.selected = None;
+            }
+        }
+    }
+
+    pub fn remove_spot(&mut self, spot: Spot) {
+        if let Some(d) = &mut self.demolition
+            && d.armed()
+        {
+            d.plan.remove(&spot);
+            d.selected = None;
+        }
     }
 
     pub fn detonate(&mut self) {
@@ -132,9 +195,10 @@ impl App {
             return;
         }
         if d.plan.is_empty() {
-            self.toast("先點桿件放炸藥，再按引爆", ToastKind::Info);
+            self.toast("先點桿件或節點放炸藥，再按引爆", ToastKind::Info);
             return;
         }
+        d.selected = None;
         d.blast = Some(Blast {
             collapse: demolition::detonate(&d.design, &site, &d.plan),
             clock: 0.0,
@@ -152,6 +216,7 @@ impl App {
     pub fn clear_charges(&mut self) {
         if let Some(d) = &mut self.demolition {
             d.blast = None;
+            d.selected = None;
             d.plan.clear();
         }
     }
@@ -189,9 +254,17 @@ pub fn stars_at(app: &App, id: SiteId) -> u8 {
         .map_or(0, |p| Level::of(id).stars(p, true))
 }
 
-pub fn member_mid(design: &Design, member: usize) -> Point {
-    let m = &design.members[member];
-    design.joints[m.a].lerp(design.joints[m.b], 0.5)
+pub fn spot_at(design: &Design, cam: &Camera, at: Pos2) -> Option<Spot> {
+    let joint = (0..design.joints.len())
+        .filter(|&j| design.joint_degree(j) > 0)
+        .map(|j| (j, cam.to_screen(design.joints[j]).distance(at)))
+        .filter(|&(_, d)| d <= JOINT_PICK)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((j, _)) = joint {
+        return Some(Spot::Joint(j));
+    }
+    let m = canvas::member_at(design, cam, at, PICK)?;
+    Some(Spot::on_member(design, m, cam.to_world(at)))
 }
 
 pub fn interact(app: &mut App, ui: &Ui, response: &Response) {
@@ -202,26 +275,96 @@ pub fn interact(app: &mut App, ui: &Ui, response: &Response) {
     }
     let hit = response
         .interact_pointer_pos()
-        .and_then(|at| canvas::member_at(&d.design, &app.camera, at, PICK));
-    let Some(m) = hit else { return };
+        .and_then(|at| spot_at(&d.design, &app.camera, at));
     if response.clicked_by(egui::PointerButton::Primary) && !space {
-        app.place_charge(m);
+        match hit {
+            Some(s) => app.tap_spot(s),
+            None => {
+                if let Some(d) = &mut app.demolition {
+                    d.selected = None;
+                }
+            }
+        }
     } else if response.secondary_clicked()
-        && let Some(d) = &mut app.demolition
+        && let Some(s) = hit
     {
-        d.plan.remove(&m);
+        app.remove_charge(s, None);
     }
 }
 
-pub fn hovering_member(app: &App, response: &Response) -> bool {
+pub fn hovering_spot(app: &App, response: &Response) -> bool {
     let Some(d) = &app.demolition else {
         return false;
     };
     d.armed()
         && response
             .hover_pos()
-            .and_then(|at| canvas::member_at(&d.design, &app.camera, at, PICK))
+            .and_then(|at| spot_at(&d.design, &app.camera, at))
             .is_some()
+}
+
+struct Preview {
+    spot: Spot,
+    reach: f64,
+    reached: Vec<usize>,
+    effect: Effect,
+}
+
+impl Preview {
+    fn of(d: &Demolition, spot: Spot, add: bool) -> Preview {
+        let mut plan = d.plan.clone();
+        if add {
+            plan.entry(spot).or_default().add(d.charge);
+        }
+        let stack = plan.get(&spot).copied().unwrap_or_default();
+        Preview {
+            spot,
+            reach: stack.reach(),
+            reached: demolition::blast(&d.design, spot, &stack)
+                .iter()
+                .map(|h| h.member)
+                .collect(),
+            effect: demolition::effect(&d.design, &plan),
+        }
+    }
+
+    fn tally(&self) -> (usize, usize) {
+        let cut = self
+            .reached
+            .iter()
+            .filter(|&&m| self.effect.is_cut(m))
+            .count();
+        (cut, self.reached.len() - cut)
+    }
+}
+
+fn preview(d: &Demolition, hover: Option<Spot>) -> Option<Preview> {
+    match hover {
+        Some(s) => Some(Preview::of(d, s, !d.plan.contains_key(&s))),
+        None => d
+            .selected
+            .filter(|s| d.plan.contains_key(s))
+            .map(|s| Preview::of(d, s, false)),
+    }
+}
+
+fn tally_text(cut: usize, weak: usize) -> String {
+    match (cut, weak) {
+        (0, w) => format!("削弱 {w} 根，還沒切斷"),
+        (c, 0) => format!("切斷 {c} 根"),
+        (c, w) => format!("切斷 {c} 根，削弱 {w} 根"),
+    }
+}
+
+fn spot_title(design: &Design, spot: Spot) -> String {
+    match spot {
+        Spot::Joint(j) => format!("節點，{} 根桿件交會", design.joint_degree(j)),
+        Spot::Along { member, step } => format!(
+            "#{} 桿件上，離端點 {:.2} m",
+            member + 1,
+            step as f64 * demolition::SNAP
+        ),
+    }
 }
 
 pub fn draw(p: &egui::Painter, app: &App, ui: &Ui, response: &Response) {
@@ -243,13 +386,27 @@ pub fn draw(p: &egui::Painter, app: &App, ui: &Ui, response: &Response) {
     canvas::deck(p, &cam, &d.design.joints, deck_count, false);
     let hover = response
         .hover_pos()
-        .and_then(|at| canvas::member_at(&d.design, &cam, at, PICK));
+        .and_then(|at| spot_at(&d.design, &cam, at));
+    let shown = preview(d, hover);
+    if let Some(v) = &shown {
+        p.circle(
+            cam.to_screen(v.spot.at(&d.design)),
+            v.reach as f32 * cam.scale,
+            MARKING_WASH,
+            Stroke::new(1.2, MARKING),
+        );
+    }
     for (i, m) in d.design.members.iter().enumerate() {
         let a = cam.to_screen(d.design.joints[m.a]);
         let b = cam.to_screen(d.design.joints[m.b]);
         let w = canvas::member_width(m.stock.section.size_mm, cam.scale);
-        if hover == Some(i) {
-            p.line_segment([a, b], Stroke::new(w + 8.0, MARKING_HALO));
+        if let Some(v) = shown.as_ref().filter(|v| v.reached.contains(&i)) {
+            let halo = if v.effect.is_cut(i) {
+                MARKING_HALO
+            } else {
+                Color32::from_black_alpha(26)
+            };
+            p.line_segment([a, b], Stroke::new(w + 9.0, halo));
         }
         canvas::draw_member(
             p,
@@ -270,49 +427,67 @@ pub fn draw(p: &egui::Painter, app: &App, ui: &Ui, response: &Response) {
             canvas::joint_dot(p, cam.to_screen(*q), d.design.is_fixed(j), cam.scale);
         }
     }
-    for (&m, &c) in &d.plan {
-        charge_badge(p, cam.to_screen(member_mid(&d.design, m)), c);
+    for (&s, st) in &d.plan {
+        stack_badge(p, cam.to_screen(s.at(&d.design)), st, d.selected == Some(s));
     }
-    if let Some(m) = hover {
-        let stock = d.design.members[m].stock;
-        let need = Charge::needed(&stock);
-        let placed = d.plan.get(&m).copied();
-        let action = match placed {
-            Some(c) if c == d.charge => format!("點一下拿掉{}炸藥", charge_name(c)),
-            Some(c) => format!(
-                "已放{}；點一下換成{}",
-                charge_name(c),
-                charge_name(d.charge)
-            ),
-            None if d.charge.cuts(&stock) => {
-                format!("點一下放{}炸藥", charge_name(d.charge))
-            }
-            None => format!("{}切不斷", charge_name(d.charge)),
-        };
-        response.clone().on_hover_text_at_pointer(format!(
-            "#{}  {} mm\n容許拉力 {} kN，至少要{}\n{action}",
-            m + 1,
-            stock.label(),
-            money(stock.tension_capacity()).trim_start_matches('$'),
-            charge_name(need)
-        ));
+    let (Some(s), Some(v)) = (hover, &shown) else {
+        return;
+    };
+    let at = cam.to_screen(s.at(&d.design));
+    if !d.plan.contains_key(&s) {
+        p.circle(at, 5.0, Color32::WHITE, Stroke::new(2.0, MARKING));
     }
+    let mut lines = vec![spot_title(&d.design, s)];
+    if let Spot::Along { member, .. } = s {
+        let stock = d.design.members[member].stock;
+        lines.push(format!("{} mm", stock.label()));
+        let e = demolition::effect(&d.design, &d.plan);
+        if !e.notches[member].is_empty() && !e.is_cut(member) {
+            lines.push(format!(
+                "已切進 {} mm，切斷要 {} mm",
+                mm(e.deepest(&d.design, member)),
+                mm(critical_core::notch::sever_depth(&stock.section))
+            ));
+        }
+    }
+    let (cut, weak) = v.tally();
+    match d.plan.get(&s) {
+        Some(st) => {
+            lines.push(format!(
+                "已放 {}：{}",
+                stack_text(st),
+                tally_text(cut, weak)
+            ));
+            lines.push("點一下調整數量，右鍵拿掉一顆".to_string());
+        }
+        None => lines.push(format!(
+            "點一下放{}：{}",
+            charge_name(d.charge),
+            tally_text(cut, weak)
+        )),
+    }
+    response.clone().on_hover_text_at_pointer(lines.join("\n"));
 }
 
-fn charge_badge(p: &egui::Painter, c: Pos2, charge: Charge) {
-    let r = match charge {
-        Charge::Small => 9.0,
-        Charge::Medium => 10.5,
-        Charge::Large => 12.0,
-    };
-    p.circle(c, r + 2.0, Color32::WHITE, Stroke::NONE);
-    p.circle(c, r, MARKING, Stroke::new(1.2, GRAPHITE));
-    p.text(
-        c + vec2(0.0, 0.5),
-        Align2::CENTER_CENTER,
-        charge_mark(charge),
-        theme::bold(r * 1.1),
-        Color32::WHITE,
+fn stack_badge(p: &egui::Painter, c: Pos2, stack: &Stack, selected: bool) {
+    let (fill, ink, edge) = (MARKING, Color32::WHITE, Stroke::new(1.2, GRAPHITE));
+    let galley = p.layout_no_wrap(stack_text(stack), theme::bold(12.5), ink);
+    let size = vec2((galley.size().x + 12.0).max(22.0), 22.0);
+    let rect = Rect::from_center_size(c, size);
+    if selected {
+        p.rect_stroke(
+            rect.expand(3.0),
+            14.0,
+            Stroke::new(2.0, GRAPHITE),
+            egui::StrokeKind::Outside,
+        );
+    }
+    p.rect_filled(rect.expand(2.0), 13.0, Color32::WHITE);
+    p.rect(rect, 11.0, fill, edge, egui::StrokeKind::Inside);
+    p.galley(
+        pos2(c.x - galley.size().x / 2.0, c.y - galley.size().y / 2.0),
+        galley,
+        ink,
     );
 }
 
@@ -389,7 +564,7 @@ fn section_title(ui: &mut Ui, text: &str) {
 pub fn tools(app: &mut App, ui: &mut Ui) {
     let Some(d) = &app.demolition else { return };
     let (target, charge, armed) = (d.target, d.charge, d.armed());
-    let (count, points) = (d.plan.len(), demolition::points(&d.plan));
+    let (count, summary) = (d.plan.len(), plan_text(&d.plan));
 
     section_title(ui, "要炸的橋");
     let mut next = None;
@@ -436,7 +611,7 @@ pub fn tools(app: &mut App, ui: &mut Ui) {
     ui.separator();
     section_title(ui, "已放的炸藥");
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{count} 處，共 {points} 點")).font(theme::bold(15.0)));
+        ui.label(RichText::new(summary).font(theme::bold(15.0)));
     });
     let mut clear = false;
     if ui
@@ -512,8 +687,8 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
     ui.add_space(10.0);
     section_title(ui, "怎麼玩");
     for line in [
-        "選炸藥大小，點桿件放上去；同一根再點一次拿掉，按右鍵也可以。",
-        "炸藥只切得斷夠細的桿件。滑鼠移到桿件上看它要多大的炸藥。",
+        "選炸藥大小，點桿件上任何位置或節點放下去。點已放的炸藥可以調整那裡放幾顆，右鍵拿掉一顆。",
+        "炸藥像切割索一樣繞桿件一圈，從四面同時切進去，離炸點越遠切得越淺，疊放的切深相加：方管切過管壁、實心棒切到中心就斷開，沒切斷就只剩缺口內的斷面受力。放在節點上，交會的桿件都會切到。",
         "切斷之後，剩下的桿件重算受力：不穩定或超載就會一路垮下去。",
     ] {
         ui.label(RichText::new(line).color(GRAPHITE_SOFT));
@@ -534,11 +709,7 @@ pub fn bar(app: &mut App, ui: &mut Ui) {
     let Some(d) = &app.demolition else { return };
     let state = match &d.blast {
         None if d.plan.is_empty() => "還沒放炸藥".to_string(),
-        None => format!(
-            "炸藥 {} 處，共 {} 點",
-            d.plan.len(),
-            demolition::points(&d.plan)
-        ),
+        None => format!("炸藥 {}", plan_text(&d.plan)),
         Some(b) if b.verdict.is_none() => "引爆中…".to_string(),
         Some(b) => format!("引爆完成，用了 {} 點", b.points),
     };
@@ -568,7 +739,7 @@ pub fn bar(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new(state));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let hint = if d.armed() {
-                "點桿件放炸藥　[ ] 換大小　Esc 回到設計"
+                "點桿件或節點放炸藥　右鍵拿掉　[ ] 換大小　Esc 回到設計"
             } else {
                 "R 重新放炸藥　Esc 回到設計"
             };
@@ -577,9 +748,145 @@ pub fn bar(app: &mut App, ui: &mut Ui) {
     });
 }
 
+enum CardAction {
+    Add(Charge),
+    Remove(Charge),
+    Drop,
+    Close,
+}
+
+fn spot_card(app: &mut App, ui: &mut Ui) {
+    let Some(d) = &app.demolition else { return };
+    let Some(spot) = d.selected else { return };
+    let Some(stack) = d.plan.get(&spot).copied() else {
+        return;
+    };
+    let view = Preview::of(d, spot, false);
+    let bounds = ui.max_rect();
+    let compact = crate::panels::is_compact(ui);
+    let key = if compact {
+        vec2(40.0, 36.0)
+    } else {
+        vec2(30.0, 28.0)
+    };
+    let size = vec2(
+        if compact { 252.0 } else { 232.0 },
+        if compact { 286.0 } else { 244.0 },
+    );
+    let anchor = app.camera.to_screen(spot.at(&d.design)) + vec2(18.0, 18.0);
+    let at = pos2(
+        anchor
+            .x
+            .min(bounds.right() - size.x - 8.0)
+            .max(bounds.left() + 8.0),
+        anchor
+            .y
+            .min(bounds.bottom() - size.y - 8.0)
+            .max(bounds.top() + 8.0),
+    );
+    let mut action = None;
+    egui::Area::new(egui::Id::unique("demolition-spot"))
+        .fixed_pos(at)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(Color32::WHITE)
+                .stroke(Stroke::new(1.0, GRID))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(12))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 3],
+                    blur: 14,
+                    spread: 0,
+                    color: Color32::from_black_alpha(24),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(size.x - 24.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(spot_title(&d.design, spot)).font(theme::bold(14.0)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new("✕").frame(false).min_size(key))
+                                .accessible_name("關閉")
+                                .clicked()
+                            {
+                                action = Some(CardAction::Close);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    for c in Charge::ALL {
+                        let n = stack.count(c);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(charge_name(c)));
+                            ui.label(
+                                RichText::new(format!("{} 點", c.points()))
+                                    .font(theme::body(11.5))
+                                    .color(GRAPHITE_SOFT),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                let more = ui
+                                    .add_enabled(
+                                        n < demolition::STACK_MAX,
+                                        egui::Button::new("+").min_size(key),
+                                    )
+                                    .accessible_name(format!("多一顆{}", charge_name(c)));
+                                if more.clicked() {
+                                    action = Some(CardAction::Add(c));
+                                }
+                                ui.add_sized(
+                                    vec2(24.0, key.y),
+                                    egui::Label::new(
+                                        RichText::new(n.to_string()).font(theme::mono(14.0)),
+                                    ),
+                                );
+                                let less = ui
+                                    .add_enabled(n > 0, egui::Button::new("−").min_size(key))
+                                    .accessible_name(format!("少一顆{}", charge_name(c)));
+                                if less.clicked() {
+                                    action = Some(CardAction::Remove(c));
+                                }
+                            });
+                        });
+                    }
+                    ui.add_space(4.0);
+                    let (cut, weak) = view.tally();
+                    ui.label(RichText::new(tally_text(cut, weak)).color(GRAPHITE_SOFT));
+                    if weak > 0 {
+                        ui.label(
+                            RichText::new("有缺口的桿件撐不住重新分配的受力就會斷")
+                                .font(theme::body(11.5))
+                                .color(GRAPHITE_SOFT),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add(egui::Button::new("拿掉這處的炸藥").min_size(vec2(0.0, key.y)))
+                        .clicked()
+                    {
+                        action = Some(CardAction::Drop);
+                    }
+                });
+        });
+    match action {
+        Some(CardAction::Add(c)) => app.add_charge(spot, c),
+        Some(CardAction::Remove(c)) => app.remove_charge(spot, Some(c)),
+        Some(CardAction::Drop) => app.remove_spot(spot),
+        Some(CardAction::Close) => {
+            if let Some(d) = &mut app.demolition {
+                d.selected = None;
+            }
+        }
+        None => {}
+    }
+}
+
 pub fn result(app: &mut App, ui: &mut Ui) {
     let Some(d) = &app.demolition else { return };
-    let Some(b) = &d.blast else { return };
+    let Some(b) = &d.blast else {
+        return spot_card(app, ui);
+    };
     let Some(v) = &b.verdict else { return };
     let rect = ui.max_rect();
     let mut again = false;

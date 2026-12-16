@@ -1,15 +1,15 @@
-use crate::analysis::{StaticCheck, add_truck, dead_loads, static_check};
+use crate::analysis::{Element, End, add_truck, dead_loads, rotate, static_state};
 use crate::design::Design;
 use crate::geom::Point;
+use crate::material::{GRAVITY, Phi};
+use crate::notch::Notch;
 use crate::site::{Site, Support};
 
-pub const RECHECK_DELAY: f64 = 0.35;
 pub const MAX_TIME: f64 = 6.0;
-const SUBSTEPS: usize = 16;
-const BREAK_STRAIN: f64 = 0.08;
-const GRAVITY: f64 = 9.81;
-const FRICTION: f64 = 0.15;
-const SEAT: f64 = 0.6;
+pub const FRICTION: f64 = 0.45;
+const SETTLED: f64 = 0.05;
+const MOVED: f64 = 0.3;
+const FELL: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
@@ -19,83 +19,179 @@ pub enum Outcome {
     Survived,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Phase {
-    Checking { next: f64 },
-    Falling,
-    Done(Outcome),
+pub fn damping_ratio(span: f64) -> f64 {
+    if span < 20.0 {
+        0.005 + 0.00125 * (20.0 - span)
+    } else {
+        0.005
+    }
 }
 
+pub fn seat_length(span: f64) -> f64 {
+    (200.0 + 0.0017 * span * 1000.0) / 1000.0
+}
+
+#[derive(Clone)]
 pub struct Collapse {
-    design: Design,
     site: Site,
-    front: Option<f64>,
+    elements: Vec<Option<Element>>,
+    ends: Vec<(usize, usize)>,
+    weight: Vec<f64>,
+    lumped: Vec<f64>,
     pos: Vec<Point>,
-    prev: Vec<Point>,
+    rot: Vec<f64>,
     vel: Vec<Point>,
-    inv_mass: Vec<f64>,
+    spin: Vec<f64>,
+    mass: Vec<f64>,
+    inertia: Vec<f64>,
+    load: Vec<Point>,
     support: Vec<Option<Support>>,
     origin: Vec<Point>,
-    rest: Vec<f64>,
+    start: Vec<Point>,
+    seat: f64,
+    beta: f64,
+    h: f64,
     broken: Vec<Option<f64>>,
-    phase: Phase,
     time: f64,
+    kicked: bool,
+    pending: f64,
     calm: f64,
+    done: Option<Outcome>,
 }
 
 impl Collapse {
     pub fn new(design: &Design, site: &Site, front: Option<f64>, initial: &[usize]) -> Collapse {
+        Collapse::damaged(design, site, front, initial, &[])
+    }
+
+    pub fn damaged(
+        design: &Design,
+        site: &Site,
+        front: Option<f64>,
+        initial: &[usize],
+        notches: &[Notch],
+    ) -> Collapse {
         let n = design.joints.len();
-        let mut weights: Vec<f64> = dead_loads(design, site, &[], false)
-            .iter()
-            .map(|p| -p.y)
-            .collect();
+        let mut loads = dead_loads(design, site, &[], false);
         if let Some(front) = front {
-            let mut truck = vec![Point::default(); n];
-            add_truck(&mut truck, site, front, false);
-            for (w, t) in weights.iter_mut().zip(&truck) {
-                *w -= t.y;
+            add_truck(&mut loads.joints, site, front, false);
+        }
+        let state = static_state(design, site, &loads);
+        let mut mass: Vec<f64> = loads.joints.iter().map(|p| -p.y / GRAVITY).collect();
+        let mut inertia = vec![0.0; n];
+        let mut lumped = vec![0.0; design.members.len()];
+        for (i, m) in design.members.iter().enumerate() {
+            let l = design.length(i);
+            let half = m.stock.mass(l) / 1000.0 / 2.0;
+            lumped[i] = half * GRAVITY;
+            for j in [m.a, m.b] {
+                mass[j] += half;
+                inertia[j] += half * l * l / 39.0;
             }
         }
-        let support: Vec<Option<Support>> = (0..n)
-            .map(|j| site.fixed.get(j).and_then(|f| f.support))
-            .collect();
-        let inv_mass = (0..n)
-            .map(|j| {
-                let active = design.joint_degree(j) > 0 || j < site.deck_count();
-                if !active || support[j] == Some(Support::Pin) || weights[j] <= 0.0 {
-                    0.0
+        let mut broken = vec![None; design.members.len()];
+        let elements: Vec<Option<Element>> = (0..design.members.len())
+            .map(|i| {
+                let notch = notches.get(i).cloned().unwrap_or_default();
+                let severed = !notch.is_empty()
+                    && notch.severs(&design.members[i].stock.section, design.length(i));
+                if severed || initial.contains(&i) {
+                    broken[i] = Some(0.0);
+                    None
                 } else {
-                    1.0 / weights[j]
+                    Some(Element::new(i, design, &notch))
                 }
             })
             .collect();
-        let mut broken = vec![None; design.members.len()];
-        for &m in initial {
-            if let Some(b) = broken.get_mut(m) {
-                *b = Some(0.0);
+        let (pos, rot, beta) = match &state {
+            Some(s) => {
+                let pos: Vec<Point> = design
+                    .joints
+                    .iter()
+                    .zip(&s.disp)
+                    .map(|(p, u)| *p + *u)
+                    .collect();
+                let swing: f64 = (0..n)
+                    .map(|j| mass[j] * s.disp[j].len().powi(2) + inertia[j] * s.rot[j].powi(2))
+                    .sum();
+                let omega = (s.work / swing).sqrt();
+                let beta = if omega.is_finite() && omega > 0.0 {
+                    2.0 * damping_ratio(site.span) / omega
+                } else {
+                    0.0
+                };
+                (pos, s.rot.clone(), beta)
             }
-        }
-        Collapse {
-            rest: (0..design.members.len())
-                .map(|m| design.length(m))
-                .collect(),
-            design: design.clone(),
+            None => (design.joints.clone(), vec![0.0; n], 0.0),
+        };
+        let support: Vec<Option<Support>> = (0..n)
+            .map(|j| site.fixed.get(j).and_then(|f| f.support))
+            .collect();
+        let mut c = Collapse {
             site: site.clone(),
-            front,
-            pos: design.joints.clone(),
-            prev: design.joints.clone(),
+            weight: loads.members.clone(),
+            ends: design.members.iter().map(|m| (m.a, m.b)).collect(),
+            lumped,
+            elements,
+            start: pos.clone(),
+            pos,
+            rot,
             vel: vec![Point::default(); n],
-            inv_mass,
+            spin: vec![0.0; n],
+            mass,
+            inertia,
+            load: loads.joints,
             support,
             origin: design.joints.clone(),
+            seat: seat_length(site.span),
+            beta,
+            h: 0.0,
             broken,
-            phase: Phase::Checking {
-                next: RECHECK_DELAY,
-            },
             time: 0.0,
+            kicked: false,
+            pending: 0.0,
             calm: 0.0,
+            done: None,
+        };
+        c.h = c.stable_step();
+        c
+    }
+
+    fn stable_step(&self) -> f64 {
+        let n = self.pos.len();
+        let mut rows = vec![[0.0f64; 3]; n];
+        for e in self.elements.iter().flatten() {
+            let mut g = [[0.0; 6]; 6];
+            for col in 0..6 {
+                let mut unit = [0.0; 6];
+                unit[col] = 1.0;
+                let d = rotate(e.c, -e.s, unit);
+                let f: [f64; 6] = std::array::from_fn(|r| (0..6).map(|i| e.k[r][i] * d[i]).sum());
+                for (row, v) in rotate(e.c, e.s, f).iter().enumerate() {
+                    g[row][col] = *v;
+                }
+            }
+            for (r, row) in g.iter().enumerate() {
+                let j = if r < 3 { e.a } else { e.b };
+                rows[j][r % 3] += row.iter().map(|v| v.abs()).sum::<f64>();
+            }
         }
+        let mut top = 0.0f64;
+        for j in 0..n {
+            if self.mass[j] > 0.0 {
+                top = top.max(rows[j][0].max(rows[j][1]) / self.mass[j]);
+            }
+            if self.inertia[j] > 0.0 {
+                top = top.max(rows[j][2] / self.inertia[j]);
+            }
+        }
+        let cap = 1.0 / 240.0;
+        if top <= 0.0 {
+            return cap;
+        }
+        let omega = top.sqrt();
+        let xi = self.beta * omega / 2.0;
+        (0.9 * 2.0 / omega * ((1.0 + xi * xi).sqrt() - xi)).min(cap)
     }
 
     pub fn joints(&self) -> &[Point] {
@@ -111,15 +207,25 @@ impl Collapse {
     }
 
     pub fn outcome(&self) -> Outcome {
-        match self.phase {
-            Phase::Checking { .. } => Outcome::Breaking,
-            Phase::Falling => Outcome::Falling,
-            Phase::Done(o) => o,
-        }
+        self.done.unwrap_or_else(|| {
+            if self.moved() > MOVED {
+                Outcome::Falling
+            } else {
+                Outcome::Breaking
+            }
+        })
     }
 
     pub fn finished(&self) -> bool {
-        matches!(self.phase, Phase::Done(_))
+        self.done.is_some()
+    }
+
+    fn moved(&self) -> f64 {
+        self.pos
+            .iter()
+            .zip(&self.start)
+            .map(|(p, s)| p.dist(*s))
+            .fold(0.0, f64::max)
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -127,92 +233,127 @@ impl Collapse {
             return;
         }
         let dt = dt.clamp(0.0, 1.0 / 20.0);
-        self.time += dt;
-        match self.phase {
-            Phase::Checking { next } if self.time >= next => self.recheck(),
-            Phase::Falling => self.simulate(dt),
-            _ => {}
+        self.pending += dt;
+        while self.pending >= self.h {
+            self.pending -= self.h;
+            self.substep();
+        }
+        let fastest = self
+            .vel
+            .iter()
+            .zip(&self.mass)
+            .filter(|(_, m)| **m > 0.0)
+            .map(|(v, _)| v.len())
+            .fold(0.0, f64::max);
+        self.calm = if fastest < SETTLED {
+            self.calm + dt
+        } else {
+            0.0
+        };
+        if self.calm > 0.5 || self.time >= MAX_TIME {
+            self.done = Some(if self.moved() > FELL {
+                Outcome::Fell
+            } else {
+                Outcome::Survived
+            });
         }
     }
 
-    fn removed(&self) -> Vec<bool> {
-        self.broken.iter().map(|b| b.is_some()).collect()
-    }
-
-    fn recheck(&mut self) {
-        match static_check(&self.design, &self.site, &self.removed(), self.front) {
-            StaticCheck::Unstable => self.phase = Phase::Falling,
-            StaticCheck::Stable { over, .. } if over.is_empty() => {
-                self.phase = Phase::Done(Outcome::Survived)
-            }
-            StaticCheck::Stable { over, .. } => {
-                for m in over {
-                    self.broken[m] = Some(self.time);
-                }
-                self.phase = Phase::Checking {
-                    next: self.time + RECHECK_DELAY,
-                };
+    fn substep(&mut self) {
+        let h = self.h;
+        let n = self.pos.len();
+        let mut force = self.load.clone();
+        let mut moment = vec![0.0; n];
+        for (i, &(a, b)) in self.ends.iter().enumerate() {
+            if self.elements[i].is_none() {
+                force[a].y -= self.lumped[i];
+                force[b].y -= self.lumped[i];
             }
         }
+        for i in 0..self.elements.len() {
+            let Some(e) = &self.elements[i] else { continue };
+            let (a, b) = (e.a, e.b);
+            let chord = self.pos[b] - self.pos[a];
+            let ln = chord.len();
+            let (cn, sn) = (chord.x / ln, chord.y / ln);
+            let r = (e.c * sn - e.s * cn).atan2(e.c * cn + e.s * sn);
+            let d = [0.0, 0.0, self.rot[a] - r, ln - e.l, 0.0, self.rot[b] - r];
+            let dv = self.vel[b] - self.vel[a];
+            let turn = (-dv.x * sn + dv.y * cn) / ln;
+            let rate = [
+                0.0,
+                0.0,
+                self.spin[a] - turn,
+                dv.x * cn + dv.y * sn,
+                0.0,
+                self.spin[b] - turn,
+            ];
+            let q = self.weight[i];
+            let (pa, pt) = (-q * sn, -q * cn);
+            let load = e.load(pa, pt);
+            let elastic: [f64; 6] =
+                std::array::from_fn(|r| (0..6).map(|c| e.k[r][c] * d[c]).sum::<f64>() - load[r]);
+            if e.ratio(End::of(&elastic), pa, pt, Phi::NOMINAL) > 1.0 {
+                self.elements[i] = None;
+                self.broken[i] = Some(self.time);
+                force[a].y -= self.lumped[i];
+                force[b].y -= self.lumped[i];
+                continue;
+            }
+            let f: [f64; 6] = std::array::from_fn(|r| {
+                elastic[r] + self.beta * (0..6).map(|c| e.k[r][c] * rate[c]).sum::<f64>()
+            });
+            let g = rotate(cn, sn, f);
+            force[a] = force[a] - Point::new(g[0], g[1]);
+            moment[a] -= g[2];
+            force[b] = force[b] - Point::new(g[3], g[4]);
+            moment[b] -= g[5];
+        }
+        let kick = if self.kicked { h } else { h / 2.0 };
+        self.kicked = true;
+        for j in 0..n {
+            if self.inertia[j] > 0.0 {
+                self.spin[j] += moment[j] * kick / self.inertia[j];
+                self.rot[j] += self.spin[j] * h;
+            }
+            if self.mass[j] <= 0.0 || self.support[j] == Some(Support::Pin) {
+                continue;
+            }
+            self.vel[j] = self.vel[j] + force[j].scale(kick / self.mass[j]);
+            self.pos[j] = self.pos[j] + self.vel[j].scale(h);
+            self.contact(j);
+        }
+        self.time += h;
     }
 
-    fn simulate(&mut self, dt: f64) {
-        let h = dt / SUBSTEPS as f64;
-        if h <= 0.0 {
+    fn contact(&mut self, j: usize) {
+        let o = self.origin[j];
+        if self.support[j] == Some(Support::Roller)
+            && (self.pos[j].x - o.x).abs() < self.seat
+            && self.pos[j].y < o.y
+        {
+            self.pos[j].y = o.y;
+            self.vel[j].y = self.vel[j].y.max(0.0);
+        }
+        let p = self.pos[j];
+        let g = self.site.ground_y(p.x);
+        if p.y >= g {
             return;
         }
-        for _ in 0..SUBSTEPS {
-            for j in 0..self.pos.len() {
-                self.prev[j] = self.pos[j];
-                if self.inv_mass[j] > 0.0 {
-                    self.vel[j].y -= GRAVITY * h;
-                    self.pos[j] = self.pos[j] + self.vel[j].scale(h);
-                }
-            }
-            for m in 0..self.design.members.len() {
-                if self.broken[m].is_some() {
-                    continue;
-                }
-                let (a, b) = (self.design.members[m].a, self.design.members[m].b);
-                let (wa, wb) = (self.inv_mass[a], self.inv_mass[b]);
-                let w = wa + wb;
-                if w == 0.0 {
-                    continue;
-                }
-                let d = self.pos[b] - self.pos[a];
-                let l = d.len().max(1e-9);
-                let c = l - self.rest[m];
-                if c.abs() > BREAK_STRAIN * self.rest[m] {
-                    self.broken[m] = Some(self.time);
-                    continue;
-                }
-                let corr = d.scale(c / (w * l));
-                self.pos[a] = self.pos[a] + corr.scale(wa);
-                self.pos[b] = self.pos[b] - corr.scale(wb);
-            }
-            for j in 0..self.pos.len() {
-                if self.inv_mass[j] == 0.0 {
-                    continue;
-                }
-                if self.support[j] == Some(Support::Roller)
-                    && self.pos[j].y < self.origin[j].y
-                    && (self.pos[j].x - self.origin[j].x).abs() < SEAT
-                {
-                    self.pos[j].y = self.origin[j].y;
-                }
-                let g = self.site.ground_y(self.pos[j].x);
-                if self.pos[j].y < g {
-                    self.pos[j].y = g;
-                    self.pos[j].x = self.prev[j].x + (self.pos[j].x - self.prev[j].x) * FRICTION;
-                }
-                self.vel[j] = (self.pos[j] - self.prev[j]).scale(1.0 / h);
-            }
+        self.pos[j].y = g;
+        let dx = 0.01;
+        let slope = (self.site.ground_y(p.x + dx) - self.site.ground_y(p.x - dx)) / (2.0 * dx);
+        let len = (1.0 + slope * slope).sqrt();
+        let normal = Point::new(-slope / len, 1.0 / len);
+        let tangent = Point::new(1.0 / len, slope / len);
+        let v = self.vel[j];
+        let vn = v.x * normal.x + v.y * normal.y;
+        if vn >= 0.0 {
+            return;
         }
-        let fastest = self.vel.iter().map(|v| v.len()).fold(0.0, f64::max);
-        self.calm = if fastest < 0.05 { self.calm + dt } else { 0.0 };
-        if self.calm > 0.5 || self.time > MAX_TIME {
-            self.phase = Phase::Done(Outcome::Fell);
-        }
+        let vt = v.x * tangent.x + v.y * tangent.y;
+        let slowed = (vt.abs() - FRICTION * -vn).max(0.0) * vt.signum();
+        self.vel[j] = tangent.scale(slowed);
     }
 }
 
@@ -221,7 +362,7 @@ mod tests {
     use super::*;
     use crate::analysis::Analysis;
     use crate::material::{MaterialId, Section, Shape, Stock};
-    use crate::site::{PANEL, SiteId};
+    use crate::site::{FixedJoint, FixedKind, PANEL, SiteId};
 
     fn warren(site: &Site, stock: Stock) -> Design {
         let mut d = Design::new(site);
@@ -253,6 +394,151 @@ mod tests {
                 break;
             }
         }
+    }
+
+    fn lab(fixed: &[(f64, Option<Support>)]) -> Site {
+        let mut site = SiteId::Creek.site();
+        site.span = fixed.last().unwrap().0;
+        site.x_min = -20.0;
+        site.x_max = 20.0;
+        site.min_y = -100.0;
+        site.ground = vec![Point::new(-200.0, -100.0), Point::new(200.0, -100.0)];
+        site.fixed = fixed
+            .iter()
+            .map(|&(x, support)| FixedJoint {
+                at: Point::new(x, 0.0),
+                kind: FixedKind::Deck,
+                support,
+            })
+            .collect();
+        site
+    }
+
+    fn agm(mut a: f64, mut b: f64) -> f64 {
+        while (a - b).abs() > 1e-15 {
+            (a, b) = ((a + b) / 2.0, (a * b).sqrt());
+        }
+        a
+    }
+
+    fn energy(c: &Collapse) -> f64 {
+        let mut e = 0.0;
+        for j in 0..c.pos.len() {
+            e += 0.5 * c.mass[j] * c.vel[j].len().powi(2) + 0.5 * c.inertia[j] * c.spin[j].powi(2);
+            e -= c.load[j].y * c.pos[j].y;
+        }
+        for (i, el) in c.elements.iter().enumerate() {
+            let Some(el) = el else { continue };
+            let (a, b) = (c.pos[el.a], c.pos[el.b]);
+            e += c.weight[i] * el.l * (a.y + b.y) / 2.0;
+            let chord = b - a;
+            let ln = chord.len();
+            let (cn, sn) = (chord.x / ln, chord.y / ln);
+            let r = (el.c * sn - el.s * cn).atan2(el.c * cn + el.s * sn);
+            let d = [0.0, 0.0, c.rot[el.a] - r, ln - el.l, 0.0, c.rot[el.b] - r];
+            for (r, row) in el.k.iter().enumerate() {
+                e += 0.5 * d[r] * row.iter().zip(&d).map(|(k, x)| k * x).sum::<f64>();
+            }
+        }
+        e
+    }
+
+    #[test]
+    fn a_loose_deck_joint_falls_freely() {
+        let site = SiteId::Valley.site();
+        let d = Design::new(&site);
+        let mut c = Collapse::new(&d, &site, None, &[]);
+        for _ in 0..30 {
+            c.step(1.0 / 60.0);
+        }
+        let t = c.time();
+        let want = -GRAVITY * t * t / 2.0;
+        let y = c.joints()[1].y;
+        assert!((y - want).abs() < 1e-9, "{y} vs {want} at {t} s");
+    }
+
+    #[test]
+    fn a_stiff_rod_swings_like_a_pendulum_released_level() {
+        let site = lab(&[(0.0, Some(Support::Pin)), (PANEL, None)]);
+        let mut d = Design::new(&site);
+        let rod = Stock {
+            material: MaterialId::Quenched,
+            section: Section::new(Shape::Bar, 30).unwrap(),
+        };
+        d.add_member(0, 1, rod).unwrap();
+        let mut c = Collapse::new(&d, &site, None, &[]);
+        assert_eq!(c.beta, 0.0);
+        let e0 = energy(&c);
+        let swing = GRAVITY * c.mass[1] * PANEL;
+        let mut crossed = None;
+        while c.time() < 2.0 {
+            let before = c.joints()[1].x;
+            c.step(0.002);
+            let after = c.joints()[1].x;
+            if crossed.is_none() && before > 0.0 && after <= 0.0 {
+                crossed = Some(c.time());
+            }
+            assert!(
+                (energy(&c) - e0).abs() < 0.01 * swing,
+                "energy drifted at {}",
+                c.time()
+            );
+        }
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let quarter =
+            (PANEL / GRAVITY).sqrt() * std::f64::consts::FRAC_PI_2 / agm(1.0, (1.0 - k * k).sqrt());
+        let got = crossed.expect("the rod reaches the bottom");
+        assert!(
+            (got - quarter).abs() < 0.015 * quarter,
+            "{got} vs {quarter}"
+        );
+        assert!(c.broken_at(0).is_none());
+    }
+
+    #[test]
+    fn a_mass_on_a_simple_beam_bounces_at_its_closed_form_frequency() {
+        let site = lab(&[
+            (0.0, Some(Support::Pin)),
+            (PANEL, None),
+            (2.0 * PANEL, Some(Support::Roller)),
+        ]);
+        let mut d = Design::new(&site);
+        let beam = Stock {
+            material: MaterialId::Quenched,
+            section: Section::new(Shape::Tube, 500).unwrap(),
+        };
+        d.add_member(0, 1, beam).unwrap();
+        d.add_member(1, 2, beam).unwrap();
+        let mut c = Collapse::new(&d, &site, None, &[]);
+        let rest = c.joints()[1].y;
+        c.vel[1].y = -0.2;
+        let mut ups = Vec::new();
+        while c.time() < 0.6 && !c.finished() {
+            let before = c.joints()[1].y - rest;
+            c.step(0.0005);
+            let after = c.joints()[1].y - rest;
+            if before < 0.0 && after >= 0.0 {
+                ups.push(c.time());
+            }
+        }
+        let l = 2.0 * PANEL;
+        let ei = beam.material.props().e * beam.section.inertia();
+        let omega = (48.0 * ei / l.powi(3) / c.mass[1]).sqrt();
+        let period = 2.0 * std::f64::consts::PI / omega;
+        let got = (ups.last().unwrap() - ups[0]) / (ups.len() - 1) as f64;
+        assert!(ups.len() >= 5);
+        assert!((got - period).abs() < 0.015 * period, "{got} vs {period}");
+    }
+
+    #[test]
+    fn an_intact_bridge_stays_at_its_static_equilibrium() {
+        let site = SiteId::Valley.site();
+        let d = crate::reference::reference(SiteId::Valley);
+        let mut c = Collapse::new(&d, &site, Some(20.0), &[]);
+        run(&mut c);
+        assert_eq!(c.outcome(), Outcome::Survived);
+        assert!(c.broken.iter().all(Option::is_none));
+        assert!(c.moved() < 1e-3, "moved {}", c.moved());
     }
 
     #[test]
@@ -295,7 +581,9 @@ mod tests {
         let mut c = Collapse::new(&d, &site, Some(10.0), &[0]);
         run(&mut c);
         assert_eq!(c.outcome(), Outcome::Survived);
-        assert_eq!(c.joints(), d.joints.as_slice());
+        for (p, q) in c.joints().iter().zip(&d.joints) {
+            assert!(p.dist(*q) < 0.05, "{p:?} vs {q:?}");
+        }
     }
 
     #[test]
@@ -306,5 +594,12 @@ mod tests {
         let mut c = Collapse::new(&d, &site, None, &all);
         run(&mut c);
         assert_eq!(c.joints()[0], site.fixed[0].at);
+    }
+
+    #[test]
+    fn support_constants_follow_their_sources() {
+        assert!((damping_ratio(10.0) - 0.0175).abs() < 1e-12);
+        assert_eq!(damping_ratio(32.0), 0.005);
+        assert!((seat_length(24.0) - 0.2408).abs() < 1e-12);
     }
 }

@@ -24,7 +24,28 @@ pub fn warren(site: &Site, height: f64, stock: Stock) -> Design {
     d
 }
 
-pub fn deck_arch(site: &Site, crown: f64, stock: Stock) -> Design {
+pub fn braced(site: &Site, height: f64, stock: Stock) -> Design {
+    let mut d = Design::new(site);
+    let n = site.deck_count();
+    let top: Vec<usize> = (0..n)
+        .map(|i| {
+            d.add_joint(site, Point::new(i as f64 * PANEL, height))
+                .expect("braced joints fit every site")
+        })
+        .collect();
+    for (i, &t) in top.iter().enumerate() {
+        d.add_member(i, t, stock).unwrap();
+    }
+    for i in 0..n - 1 {
+        d.add_member(i, i + 1, stock).unwrap();
+        d.add_member(top[i], top[i + 1], stock).unwrap();
+        d.add_member(i, top[i + 1], stock).unwrap();
+        d.add_member(i + 1, top[i], stock).unwrap();
+    }
+    d
+}
+
+pub fn deck_arch(site: &Site, crown: f64, stock: Stock, crossed: bool) -> Design {
     let mut d = Design::new(site);
     let n = site.deck_count();
     let abut: Vec<usize> = site
@@ -53,9 +74,10 @@ pub fn deck_arch(site: &Site, crown: f64, stock: Stock) -> Design {
     }
     let mid = (n - 1) / 2;
     for i in 0..n - 1 {
-        if i < mid {
+        if i < mid || crossed {
             d.add_member(i, arch[i + 1], stock).unwrap();
-        } else {
+        }
+        if i >= mid || crossed {
             d.add_member(i + 1, arch[i], stock).unwrap();
         }
     }
@@ -104,8 +126,8 @@ pub fn auto_size(
                     material,
                     section: Section::new(shape, size).unwrap(),
                 };
-                let ok = r.max_tension <= s.tension_capacity() * 0.98
-                    && r.max_compression <= s.compression_capacity(r.length) * 0.98;
+                let ok = s.utilization(r.length, r.max_tension, r.max_moment) <= 0.98
+                    && s.utilization(r.length, -r.max_compression, r.max_moment) <= 0.98;
                 ok.then_some(s)
             })?;
             if need.section.size_mm > d.members[i].stock.section.size_mm {
@@ -124,7 +146,7 @@ pub fn auto_size(
 pub fn reference(id: SiteId) -> Design {
     let site = id.site();
     let geometry = match id {
-        SiteId::Arch => deck_arch(&site, -1.0, Stock::DEFAULT),
+        SiteId::Arch => deck_arch(&site, -1.0, Stock::DEFAULT, false),
         SiteId::Stayed => {
             let mut d = warren(&site, 4.0, Stock::DEFAULT);
             add_stays(&site, &mut d);
@@ -206,7 +228,7 @@ mod tests {
                 for material in MaterialId::ALL {
                     for shape in Shape::ALL {
                         let geo = if id == SiteId::Arch && h < 0.0 {
-                            deck_arch(&site, h.max(-6.0), Stock::DEFAULT)
+                            deck_arch(&site, h.max(-6.0), Stock::DEFAULT, false)
                         } else {
                             if !site.can_place(Point::new(2.0, h)) {
                                 continue;
