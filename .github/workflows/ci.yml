@@ -3,7 +3,19 @@ name: CI
 on:
   push:
     branches: [main]
+    paths: &inputs
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "Makefile"
+      - "mise.toml"
+      - "Dockerfile"
+      - "docker-compose.yml"
+      - ".dockerignore"
+      - ".github/workflows/ci.yml"
   pull_request:
+    paths: *inputs
 
 permissions:
   contents: read
@@ -16,8 +28,40 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            rust: &rust
+              - "crates/**"
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - ".cargo/**"
+              - "Makefile"
+              - ".github/workflows/ci.yml"
+            docker:
+              - *rust
+              - "mise.toml"
+              - "Dockerfile"
+              - "docker-compose.yml"
+              - ".dockerignore"
+
   test:
     name: test (linux)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -30,6 +74,8 @@ jobs:
 
   docker:
     name: docker image
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

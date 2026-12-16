@@ -3,6 +3,14 @@ name: deploy-pages
 on:
   push:
     branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "Makefile"
+      - "mise.toml"
+      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:
