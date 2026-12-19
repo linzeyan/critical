@@ -1,6 +1,7 @@
-# Critical (臨界) — design a 2D truss bridge, then watch a truck test it. Rust + egui, native and web.
+# Critical (臨界) — design a 2D truss bridge, then watch a truck test it. Rust; egui (native and web) and gpui (desktop) editions.
 #
 #   make run      build and launch the desktop app
+#   make run-gpui build and launch the gpui edition
 #   make web      build the web bundle into crates/app/dist
 #   make check    everything CI gates on; run before push or tag
 
@@ -14,7 +15,7 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS ?= 16
 LINT_RUST := 1.100
 
 .DEFAULT_GOAL := help
-.PHONY: help setup build run test lint fmt check clean release bundle icons web serve site fonts links shots explore
+.PHONY: help setup build run run-gpui test lint fmt check clean release bundle icons web serve site fonts links shots explore
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -26,14 +27,17 @@ setup: ## Install tools and dependencies
 	rustup target add wasm32-unknown-unknown --toolchain $(LINT_RUST)
 	git config core.hooksPath .githooks
 
-build: ## Dev build of the desktop app
-	cargo build
+build: ## Dev build of both desktop editions
+	cargo +$(LINT_RUST) build
 
 run: ## Build and launch the desktop app (release codegen, local profile)
-	cargo run --release -p critical
+	cargo +$(LINT_RUST) run --release -p critical
+
+run-gpui: ## Build and launch the gpui edition (release codegen, local profile)
+	cargo +$(LINT_RUST) run --release -p critical-gpui
 
 test: ## Unit and integration tests
-	cargo test --workspace --no-fail-fast
+	cargo +$(LINT_RUST) test --workspace --no-fail-fast
 
 lint: ## Format and lint checks (run here and in pre-push, not in CI)
 	cargo +$(LINT_RUST) fmt --check

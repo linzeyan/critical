@@ -1,79 +1,77 @@
-use critical_core::{
-    FixedKind, MaterialId, Outcome, SIZES_MM, Section, Shape, SiteId, Stability, Stock,
-};
+use critical_core::chart;
+use critical_core::{FixedKind, MaterialId, Outcome, SIZES_MM, Section, Shape, SiteId, Stability};
 use egui::{
     Align, Color32, CornerRadius, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText,
     Stroke, Ui, vec2,
 };
 
-use crate::app::{App, Mode, Shared, ToastKind, Tool};
-use crate::charts::{self, Axis};
-use crate::store::star_text;
+use critical_core::session::{Key as Press, Mode, Session, Shared, Side, ToastKind, Tool};
+use critical_core::text::{money, star_text};
+
+use crate::app::App;
+use crate::paint;
 use crate::theme::{self, *};
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.now = ui.input(|i| i.time);
         self.fit_first_window(ui.ctx());
+        let app = &mut self.s;
+        app.now = ui.input(|i| i.time);
         let dt = ui.input(|i| i.stable_dt).min(0.05) as f64;
-        self.advance(dt);
-        shortcuts(self, ui);
+        app.advance(dt);
+        shortcuts(app, ui);
 
         egui::Panel::top("top")
             .frame(bar_frame())
-            .show(ui, |ui| top_bar(self, ui));
+            .show(ui, |ui| top_bar(app, ui));
         egui::Panel::bottom("status")
             .frame(bar_frame())
-            .show(ui, |ui| match self.mode {
-                Mode::Design => status_bar(self, ui),
-                Mode::Test => test_bar(self, ui),
-                Mode::Demolish => crate::demolish::bar(self, ui),
+            .show(ui, |ui| match app.mode {
+                Mode::Design => status_bar(app, ui),
+                Mode::Test => test_bar(app, ui),
+                Mode::Demolish => crate::demolish::bar(app, ui),
             });
         let width = ui.ctx().content_rect().width();
-        if self.store.tools_open(width) {
+        if app.store.tools_open(width) {
             egui::Panel::left("tools")
                 .resizable(false)
                 .exact_size(212.0)
                 .frame(side_frame())
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| tools(self, ui));
+                    egui::ScrollArea::vertical().show(ui, |ui| tools(app, ui));
                 });
         }
-        if self.store.inspector_open(width) {
+        if app.store.inspector_open(width) {
             egui::Panel::right("inspector")
                 .resizable(false)
                 .exact_size(300.0)
                 .frame(side_frame())
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| inspector(self, ui));
+                    egui::ScrollArea::vertical().show(ui, |ui| inspector(app, ui));
                 });
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            crate::canvas::show(self, ui);
-            result_card(self, ui);
+            crate::canvas::show(app, ui);
+            result_card(app, ui);
         });
-        dialogs(self, ui.ctx());
+        dialogs(app, ui.ctx());
 
-        if let Some(t) = &self.toast {
-            if t.until > self.now {
+        if let Some(t) = &app.toast {
+            if t.until > app.now {
                 ui.ctx()
-                    .request_repaint_after_secs((t.until - self.now) as f32 + 0.05);
+                    .request_repaint_after_secs((t.until - app.now) as f32 + 0.05);
             } else {
-                self.toast = None;
+                app.toast = None;
             }
         }
-        if self
-            .test
-            .as_ref()
-            .is_some_and(|t| t.playing || t.collapse.as_ref().is_some_and(|c| !c.finished()))
-        {
+        if app.test.as_ref().is_some_and(|t| t.animating()) {
             ui.ctx().request_repaint();
         }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.store.last_site = Some(self.site.id.key().to_string());
-        self.store.save(storage);
+        crate::store::save(&self.store, storage);
         self.dirty_store = false;
     }
 
@@ -101,9 +99,9 @@ fn side_frame() -> egui::Frame {
         .stroke(Stroke::new(1.0, GRID))
 }
 
-fn shortcuts(app: &mut App, ui: &Ui) {
+fn shortcuts(app: &mut Session, ui: &Ui) {
     let ctx = ui.ctx();
-    if ctx.memory(|m| m.focused().is_some()) || modal_open(app) {
+    if ctx.memory(|m| m.focused().is_some()) || app.dialogs.modal_open() {
         return;
     }
     let cmd = |k: Key| KeyboardShortcut::new(Modifiers::COMMAND, k);
@@ -113,134 +111,43 @@ fn shortcuts(app: &mut App, ui: &Ui) {
         let undo = i.consume_shortcut(&cmd(Key::Z));
         (redo, undo)
     });
-    if app.mode == Mode::Design {
-        if redo {
-            app.redo();
-        } else if undo {
-            app.undo();
-        }
-    }
-    let pressed =
-        |k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt);
-    if pressed(Key::F) {
-        app.needs_fit = true;
-    }
     let width = ctx.content_rect().width();
-    if pressed(Key::Num1) {
-        toggle_panel(app, Side::Left, width);
+    if redo {
+        app.press(Press::Redo, width);
+    } else if undo {
+        app.press(Press::Undo, width);
     }
-    if pressed(Key::Num2) {
-        toggle_panel(app, Side::Right, width);
-    }
-    match app.mode {
-        Mode::Design => {
-            for tool in Tool::ALL {
-                if pressed(tool.key()) {
-                    app.tool = tool;
-                    app.pending = None;
-                }
-            }
-            if pressed(Key::Escape) {
-                if app.pending.is_some() {
-                    app.pending = None;
-                } else {
-                    app.selection.clear();
-                }
-            }
-            if pressed(Key::Delete) || pressed(Key::Backspace) {
-                app.delete_selection();
-            }
-            let g = app.grid;
-            for (k, dx, dy) in [
-                (Key::ArrowLeft, -g, 0.0),
-                (Key::ArrowRight, g, 0.0),
-                (Key::ArrowUp, 0.0, g),
-                (Key::ArrowDown, 0.0, -g),
-            ] {
-                if pressed(k) {
-                    app.nudge(dx, dy);
-                }
-            }
-            if pressed(Key::OpenBracket) {
-                app.apply_stock(Stock {
-                    section: app.stock.section.step(-1),
-                    ..app.stock
-                });
-            }
-            if pressed(Key::CloseBracket) {
-                app.apply_stock(Stock {
-                    section: app.stock.section.step(1),
-                    ..app.stock
-                });
-            }
-            if pressed(Key::T) || pressed(Key::Enter) {
-                app.start_test();
-            }
-            if pressed(Key::D) {
-                app.start_demolish(crate::demolish::Target::Level);
-            }
-        }
-        Mode::Test => {
-            if pressed(Key::Escape) {
-                app.leave_test();
-            }
-            if pressed(Key::Space)
-                && let Some(t) = &mut app.test
-            {
-                t.playing = !t.playing && !t.finished;
-            }
-            if pressed(Key::R) {
-                app.restart_test();
-            }
-            let step = |app: &mut App, d: f64| {
-                if let Some(t) = &app.test {
-                    let f = t.front + d;
-                    app.scrub(f);
-                }
-            };
-            if pressed(Key::ArrowLeft) {
-                step(app, -0.5);
-            }
-            if pressed(Key::ArrowRight) {
-                step(app, 0.5);
-            }
-        }
-        Mode::Demolish => {
-            if pressed(Key::Escape) {
-                app.leave_test();
-            }
-            if pressed(Key::R) {
-                app.rearm();
-            }
-            for (k, delta) in [(Key::OpenBracket, -1), (Key::CloseBracket, 1)] {
-                if pressed(k)
-                    && let Some(d) = &mut app.demolition
-                {
-                    let all = critical_core::demolition::Charge::ALL;
-                    let i = all.iter().position(|c| *c == d.charge).unwrap_or(0) as i32;
-                    d.charge = all[(i + delta).clamp(0, all.len() as i32 - 1) as usize];
-                }
-            }
+    let keys: [(Key, Press); 21] = [
+        (Key::F, Press::Letter('f')),
+        (Key::Num1, Press::Digit(1)),
+        (Key::Num2, Press::Digit(2)),
+        (Key::V, Press::Letter('v')),
+        (Key::J, Press::Letter('j')),
+        (Key::M, Press::Letter('m')),
+        (Key::E, Press::Letter('e')),
+        (Key::T, Press::Letter('t')),
+        (Key::D, Press::Letter('d')),
+        (Key::R, Press::Letter('r')),
+        (Key::Escape, Press::Escape),
+        (Key::Delete, Press::Delete),
+        (Key::Backspace, Press::Delete),
+        (Key::Enter, Press::Enter),
+        (Key::Space, Press::Space),
+        (Key::ArrowLeft, Press::Left),
+        (Key::ArrowRight, Press::Right),
+        (Key::ArrowUp, Press::Up),
+        (Key::ArrowDown, Press::Down),
+        (Key::OpenBracket, Press::OpenBracket),
+        (Key::CloseBracket, Press::CloseBracket),
+    ];
+    for (key, press) in keys {
+        if ctx.input(|i| i.key_pressed(key) && !i.modifiers.command && !i.modifiers.alt) {
+            app.press(press, width);
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Left,
-    Right,
-}
-
-fn toggle_panel(app: &mut App, side: Side, width: f32) {
-    match side {
-        Side::Left => app.store.tools_hidden = Some(app.store.tools_open(width)),
-        Side::Right => app.store.inspector_hidden = Some(app.store.inspector_open(width)),
-    }
-    app.dirty_store = true;
-    app.needs_fit = true;
-}
-
-fn panel_toggle(app: &mut App, ui: &mut Ui, side: Side) {
+fn panel_toggle(app: &mut Session, ui: &mut Ui, side: Side) {
     let width = ui.ctx().content_rect().width();
     let (open, name, key) = match side {
         Side::Left => (app.store.tools_open(width), "工具列", "1"),
@@ -290,13 +197,8 @@ fn panel_toggle(app: &mut App, ui: &mut Ui, side: Side) {
         .on_hover_text(format!("{verb}{name}（{key}）"))
         .clicked()
     {
-        toggle_panel(app, side, width);
+        app.toggle_panel(side, width);
     }
-}
-
-fn modal_open(app: &App) -> bool {
-    let d = &app.dialogs;
-    d.save_as.is_some() || d.import.is_some() || d.share.is_some() || d.about
 }
 
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
@@ -315,16 +217,9 @@ pub fn is_compact(ui: &Ui) -> bool {
     ui.ctx().content_rect().width() < COMPACT_WIDTH
 }
 
-fn site_picker(app: &mut App, ui: &mut Ui, width: f32) {
+fn site_picker(app: &mut Session, ui: &mut Ui, width: f32) {
     let current = app.site.id;
-    let demolishing = app.mode == Mode::Demolish;
-    let stars_of = |id: SiteId| {
-        if demolishing {
-            crate::demolish::stars_at(app, id)
-        } else {
-            app.store.stars(id)
-        }
-    };
+    let stars_of = |id: SiteId| app.site_stars(id);
     let label = format!(
         "{} {}  {}",
         app.site.number,
@@ -357,7 +252,7 @@ fn site_picker(app: &mut App, ui: &mut Ui, width: f32) {
     }
 }
 
-fn edit_buttons(app: &mut App, ui: &mut Ui) {
+fn edit_buttons(app: &mut Session, ui: &mut Ui) {
     ui.menu_button("檔案", |ui| file_menu(app, ui));
     ui.add_enabled_ui(app.mode == Mode::Design, |ui| {
         if ui
@@ -377,7 +272,7 @@ fn edit_buttons(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn mode_button(app: &mut App, ui: &mut Ui) {
+fn mode_button(app: &mut Session, ui: &mut Ui) {
     match app.mode {
         Mode::Design => {
             if primary_button(ui, "▶ 載重測試", true)
@@ -391,7 +286,7 @@ fn mode_button(app: &mut App, ui: &mut Ui) {
                 .on_hover_text("反過來玩：放炸藥把橋弄倒（D）")
                 .clicked()
             {
-                app.start_demolish(crate::demolish::Target::Level);
+                app.start_demolish(critical_core::session::Target::Level);
             }
         }
         Mode::Test => {
@@ -414,14 +309,14 @@ fn mode_button(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn star_readout(app: &App, ui: &mut Ui) {
+fn star_readout(app: &Session, ui: &mut Ui) {
     if app.mode == Mode::Demolish {
         if app
             .demolition
             .as_ref()
-            .is_some_and(|d| d.target == crate::demolish::Target::Level)
+            .is_some_and(|d| d.target == critical_core::session::Target::Level)
         {
-            let stars = crate::demolish::stars_at(app, app.site.id);
+            let stars = app.demolition_stars(app.site.id);
             ui.label(
                 RichText::new(star_text(stars))
                     .font(theme::body(16.0))
@@ -431,7 +326,7 @@ fn star_readout(app: &App, ui: &mut Ui) {
         }
         return;
     }
-    let stars = app.site.stars(app.cost.total, app.analysis.passed());
+    let stars = app.stars_now();
     ui.label(
         RichText::new(star_text(stars))
             .font(theme::body(16.0))
@@ -444,7 +339,7 @@ fn star_readout(app: &App, ui: &mut Ui) {
     ));
 }
 
-fn top_bar(app: &mut App, ui: &mut Ui) {
+fn top_bar(app: &mut Session, ui: &mut Ui) {
     if is_compact(ui) {
         top_bar_compact(app, ui);
         return;
@@ -476,7 +371,7 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn top_bar_compact(app: &mut App, ui: &mut Ui) {
+fn top_bar_compact(app: &mut Session, ui: &mut Ui) {
     ui.horizontal(|ui| {
         panel_toggle(app, ui, Side::Left);
         ui.label(RichText::new("臨界").font(theme::bold(19.0)));
@@ -497,7 +392,7 @@ fn top_bar_compact(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn file_menu(app: &mut App, ui: &mut Ui) {
+fn file_menu(app: &mut Session, ui: &mut Ui) {
     ui.set_min_width(200.0);
     if ui.button("清除這個場地的設計").clicked() {
         app.leave_test();
@@ -559,7 +454,7 @@ fn file_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     if ui.button("複製分享連結").clicked() {
-        let url = app.share_url();
+        let url = app.share_url(crate::app::base_url().as_deref());
         ui.ctx().copy_text(url.clone());
         app.dialogs.share = Some((Shared::Link, url));
         ui.close();
@@ -591,7 +486,7 @@ fn section_title(ui: &mut Ui, text: &str) {
     );
 }
 
-fn tools(app: &mut App, ui: &mut Ui) {
+fn tools(app: &mut Session, ui: &mut Ui) {
     if app.mode == Mode::Demolish {
         return crate::demolish::tools(app, ui);
     }
@@ -604,7 +499,7 @@ fn tools(app: &mut App, ui: &mut Ui) {
             .show(ui, |ui| {
                 for (i, tool) in Tool::ALL.into_iter().enumerate() {
                     let selected = app.tool == tool;
-                    let text = RichText::new(format!("{}  {}", tool.name(), key_name(tool.key())));
+                    let text = RichText::new(format!("{}  {}", tool.name(), tool.shortcut()));
                     let b = egui::Button::selectable(selected, text).min_size(vec2(84.0, 30.0));
                     if ui.add(b).on_hover_text(tool.hint()).clicked() {
                         app.tool = tool;
@@ -640,8 +535,11 @@ fn tools(app: &mut App, ui: &mut Ui) {
             let text = RichText::new(format!("{}  {} MPa", p.name, (p.fy / 1000.0) as i64));
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 2.0, crate::canvas::material_color(m));
+                ui.painter().rect_filled(
+                    rect,
+                    2.0,
+                    paint::color(critical_core::scene::material_color(m)),
+                );
                 ui.radio_value(&mut stock.material, m, text)
                     .on_hover_text(format!(
                         "{} · 每公斤 ${} / ${}（棒／管）",
@@ -734,16 +632,6 @@ fn legend(ui: &mut Ui) {
     );
 }
 
-fn key_name(k: Key) -> &'static str {
-    match k {
-        Key::V => "V",
-        Key::J => "J",
-        Key::M => "M",
-        Key::E => "E",
-        _ => "",
-    }
-}
-
 fn kv(ui: &mut Ui, key: &str, value: String) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(key).color(GRAPHITE_SOFT));
@@ -753,7 +641,7 @@ fn kv(ui: &mut Ui, key: &str, value: String) {
     });
 }
 
-fn inspector(app: &mut App, ui: &mut Ui) {
+fn inspector(app: &mut Session, ui: &mut Ui) {
     if app.mode == Mode::Demolish {
         return crate::demolish::inspector(app, ui);
     }
@@ -776,7 +664,7 @@ fn inspector(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn summary(app: &mut App, ui: &mut Ui) {
+fn summary(app: &mut Session, ui: &mut Ui) {
     section_title(ui, &format!("場地 {} · {}", app.site.number, app.site.name));
     ui.label(RichText::new(app.site.blurb).color(GRAPHITE_SOFT));
     ui.add_space(10.0);
@@ -848,15 +736,13 @@ fn summary(app: &mut App, ui: &mut Ui) {
             if let Some(w) = a.worst_member
                 && ui.link(format!("看最吃力的桿件 #{}", w + 1)).clicked()
             {
-                app.selection.clear();
-                app.selection.members.insert(w);
-                crate::canvas::sync_stock(app);
+                app.select_members([w]);
             }
         }
     }
 }
 
-fn member_details(app: &mut App, ui: &mut Ui, m: usize) {
+fn member_details(app: &mut Session, ui: &mut Ui, m: usize) {
     let (design, analysis) = match &app.test {
         Some(t) => (&t.design, &t.analysis),
         None => (&app.design, &app.analysis),
@@ -929,52 +815,7 @@ fn member_details(app: &mut App, ui: &mut Ui, m: usize) {
             .font(theme::body(11.5))
             .color(MUTED),
     );
-    let x_max = (len * 2.0).max(8.0);
-    let curve: Vec<(f64, f64)> = (1..=80)
-        .map(|i| {
-            let l = x_max * i as f64 / 80.0;
-            (l, stock.compression_capacity(l))
-        })
-        .collect();
-    let y_max = curve[0].1.max(r.max_compression) * 1.1;
-    let (f, resp) = charts::frame(
-        ui,
-        150.0,
-        Axis {
-            min: 0.0,
-            max: x_max,
-        },
-        Axis {
-            min: 0.0,
-            max: y_max,
-        },
-        "桿長 m",
-        "容許壓力 kN",
-    );
-    charts::line(ui, &f, &curve, COMPRESSION);
-    if r.max_compression > 0.0 {
-        charts::hline(
-            ui,
-            &f,
-            r.max_compression,
-            GRAPHITE_SOFT,
-            &format!("需求 {:.0} kN", r.max_compression),
-        );
-    }
-    charts::marker(
-        ui,
-        &f,
-        len,
-        r.compression_capacity,
-        GRAPHITE,
-        Some(&format!("{:.2} m", len)),
-    );
-    charts::hover(ui, &f, &resp, |l| {
-        Some((
-            stock.compression_capacity(l),
-            format!("L {l:.1} m  φPn {:.0} kN", stock.compression_capacity(l)),
-        ))
-    });
+    chart_box(ui, |p, rect, at| chart::buckling(p, rect, stock, &r, at));
 
     ui.add_space(12.0);
     section_title(ui, "影響線");
@@ -983,69 +824,37 @@ fn member_details(app: &mut App, ui: &mut Ui, m: usize) {
             .font(theme::body(11.5))
             .color(MUTED),
     );
-    let pts: Vec<(f64, f64)> = analysis
-        .positions
-        .iter()
-        .enumerate()
-        .step_by(2)
-        .map(|(i, &x)| (x, analysis.force(m, i)))
-        .collect();
-    let lo = pts.iter().map(|p| p.1).fold(0.0, f64::min);
-    let hi = pts.iter().map(|p| p.1).fold(0.0, f64::max);
-    let pad = (hi - lo).max(1.0) * 0.15;
-    let show_t = r.tension_capacity <= hi + (hi - lo) * 0.6;
-    let show_c = -r.compression_capacity >= lo - (hi - lo) * 0.6;
-    let y = Axis {
-        min: (lo - pad).min(if show_c {
-            -r.compression_capacity * 1.15
-        } else {
-            0.0
-        }),
-        max: (hi + pad).max(if show_t {
-            r.tension_capacity * 1.15
-        } else {
-            0.0
-        }),
-    };
-    let end = analysis.positions.last().copied().unwrap_or(1.0);
-    let (f, resp) = charts::frame(
-        ui,
-        150.0,
-        Axis { min: 0.0, max: end },
-        y,
-        "卡車車頭位置 m",
-        "軸力 kN",
-    );
-    charts::signed_line(ui, &f, &pts);
-    if show_t {
-        charts::hline(ui, &f, r.tension_capacity, TENSION, "容許拉力");
-    }
-    if show_c {
-        charts::hline(ui, &f, -r.compression_capacity, COMPRESSION, "容許壓力");
-    }
-    let crit = r.critical_position;
-    let n = analysis.force(m, crit);
-    charts::marker(
-        ui,
-        &f,
-        analysis.positions[crit],
-        n,
-        GRAPHITE,
-        Some(&format!("{n:+.0}")),
-    );
-    if let Some(t) = &app.test
-        && t.collapse.is_none()
-    {
-        charts::vline(ui, &f, t.front, SAFETY);
-    }
-    let a2 = analysis.clone();
-    charts::hover(ui, &f, &resp, move |x| {
-        let n = a2.force_at(m, x);
-        Some((n, format!("{x:.1} m  {n:+.0} kN")))
+    let truck = app
+        .test
+        .as_ref()
+        .filter(|t| t.collapse.is_none())
+        .map(|t| t.front);
+    chart_box(ui, |p, rect, at| {
+        chart::influence(p, rect, analysis, m, truck, at)
     });
 }
 
-fn joint_details(app: &mut App, ui: &mut Ui, j: usize) {
+fn chart_box(
+    ui: &mut Ui,
+    draw: impl FnOnce(
+        &mut critical_core::scene::Painter,
+        critical_core::view::Bounds,
+        Option<critical_core::view::Px>,
+    ),
+) {
+    let size = vec2(ui.available_width(), chart::HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let fonts = paint::Fonts(ui.ctx());
+    let mut p = critical_core::scene::Painter::new(&fonts);
+    draw(
+        &mut p,
+        paint::bounds(rect),
+        response.hover_pos().map(paint::from_pos),
+    );
+    paint::draw(ui.painter(), &p.shapes);
+}
+
+fn joint_details(app: &mut Session, ui: &mut Ui, j: usize) {
     let p = app.design.joints[j];
     let kind = app.site.fixed.get(j).map(|f| f.kind);
     let title = match kind {
@@ -1086,7 +895,7 @@ fn joint_details(app: &mut App, ui: &mut Ui, j: usize) {
     }
 }
 
-fn status_bar(app: &mut App, ui: &mut Ui) {
+fn status_bar(app: &mut Session, ui: &mut Ui) {
     if is_compact(ui) {
         ui.horizontal(|ui| {
             status_verdict(app, ui);
@@ -1108,7 +917,7 @@ fn status_bar(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn status_verdict(app: &App, ui: &mut Ui) {
+fn status_verdict(app: &Session, ui: &mut Ui) {
     let a = &app.analysis;
     match &a.stability {
         Stability::Unstable { .. } => {
@@ -1123,7 +932,7 @@ fn status_verdict(app: &App, ui: &mut Ui) {
     }
 }
 
-fn status_counts(app: &App, ui: &mut Ui) {
+fn status_counts(app: &Session, ui: &mut Ui) {
     let a = &app.analysis;
     ui.label(RichText::new(format!("桿件 {}", app.design.members.len())).font(theme::mono(12.0)));
     ui.label(RichText::new(format!("節點 {}", app.design.joints.len())).font(theme::mono(12.0)));
@@ -1132,7 +941,7 @@ fn status_counts(app: &App, ui: &mut Ui) {
     }
 }
 
-fn test_bar(app: &mut App, ui: &mut Ui) {
+fn test_bar(app: &mut Session, ui: &mut Ui) {
     let Some(t) = &app.test else { return };
     let (playing, finished, collapsing) = (t.playing, t.finished, t.collapse.is_some());
     let end = t.end();
@@ -1236,11 +1045,11 @@ fn exaggeration_slider(ui: &mut Ui, ex: &mut f32, auto: f32, width: f32) {
     ui.label(RichText::new(format!("×{:.0}", *ex)).font(theme::mono(12.0)));
 }
 
-fn t_front(app: &App) -> f64 {
+fn t_front(app: &Session) -> f64 {
     app.test.as_ref().map_or(0.0, |t| t.front)
 }
 
-fn result_card(app: &mut App, ui: &mut Ui) {
+fn result_card(app: &mut Session, ui: &mut Ui) {
     if app.mode == Mode::Demolish {
         return crate::demolish::result(app, ui);
     }
@@ -1345,17 +1154,7 @@ fn result_card(app: &mut App, ui: &mut Ui) {
                 });
         });
     if back {
-        let failed = app
-            .test
-            .as_ref()
-            .map(|t| t.failed_members())
-            .unwrap_or_default();
-        app.leave_test();
-        if !failed.is_empty() {
-            app.selection.clear();
-            app.selection.members.extend(failed);
-            crate::canvas::sync_stock(app);
-        }
+        app.back_to_design_showing_failures();
     } else if again {
         app.restart_test();
     }
@@ -1389,7 +1188,7 @@ fn code_box(ui: &mut Ui, text: &mut String, name: &str, font: egui::TextStyle) {
     frame.end(ui);
 }
 
-fn dialogs(app: &mut App, ctx: &egui::Context) {
+fn dialogs(app: &mut Session, ctx: &egui::Context) {
     if let Some(mut name) = app.dialogs.save_as.take() {
         let mut keep = true;
         egui::Modal::new(egui::Id::unique("save_as")).show(ctx, |ui| {

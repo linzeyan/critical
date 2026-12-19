@@ -2,14 +2,13 @@
 
 mod app;
 mod canvas;
-mod charts;
 mod demolish;
+mod paint;
 mod panels;
 mod store;
 mod theme;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod ui_tests;
-mod view;
 
 use app::App;
 
@@ -37,7 +36,7 @@ fn main() -> eframe::Result<()> {
                 .with_icon(icon())
                 .with_inner_size([1360.0, 840.0])
                 .with_min_inner_size(MIN_SIZE),
-            persistence_path: store::persistence_path(),
+            persistence_path: critical_core::store::persistence_path(),
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(App::new(cc, shared)))),

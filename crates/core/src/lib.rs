@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod chart;
 pub mod collapse;
 pub mod cost;
 pub mod demolition;
@@ -7,9 +8,15 @@ pub mod geom;
 mod lu;
 pub mod material;
 pub mod notch;
+pub mod palette;
 pub mod reference;
+pub mod scene;
+pub mod session;
 pub mod share;
 pub mod site;
+pub mod store;
+pub mod text;
+pub mod view;
 
 pub use analysis::{Analysis, MemberResult, Stability};
 pub use collapse::{Collapse, Outcome};

@@ -9,8 +9,12 @@ use egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::{self, Queryable};
 
-use crate::app::{App, Shared};
-use crate::store::{STORAGE_KEY, Store, star_text};
+use critical_core::session::{Shared, Target};
+use critical_core::store::{STORAGE_KEY, STORE_BUDGET, Store};
+use critical_core::text::{charge_name, money, star_text};
+
+use crate::app::App;
+use crate::paint::pos;
 
 const DESKTOP: [f32; 2] = [1360.0, 840.0];
 
@@ -25,7 +29,7 @@ fn open(size: [f32; 2]) -> Harness<'static, App> {
 
 fn drag(h: &mut Harness<'static, App>, from: Point, to: Point) {
     let cam = h.state().camera;
-    let (a, b) = (cam.to_screen(from), cam.to_screen(to));
+    let (a, b) = (pos(cam.to_screen(from)), pos(cam.to_screen(to)));
     h.hover_at(a);
     h.step();
     h.drag_at(a);
@@ -253,7 +257,7 @@ fn regression_fb20261213d_every_dialog_fits_the_smallest_window() {
         ),
         (|a| a.dialogs.import = Some(long_code()), &["匯入", "取消"]),
         (
-            |a| a.dialogs.share = Some((Shared::Link, a.share_url())),
+            |a| a.dialogs.share = Some((Shared::Link, a.share_url(None))),
             &["再複製一次", "完成"],
         ),
         (
@@ -286,7 +290,7 @@ fn a_full_store_keeps_the_save_dialog_open_and_says_how_to_make_room() {
     let one = store.size();
     store.save_as("第 1 座", &big).unwrap();
     let entry = store.size() - one;
-    let mut i = (crate::store::STORE_BUDGET - one) / entry - 3;
+    let mut i = (STORE_BUDGET - one) / entry - 3;
     for k in 2..i {
         let mut s = store.saves[0].clone();
         s.name = format!("第 {k} 座");
@@ -368,12 +372,12 @@ fn regression_fb20261213e_two_fingers_pan_and_pinch_the_view_without_drawing() {
     let probe = Point::new(12.0, 0.0);
     let c = h.state().camera.rect.center();
 
-    let before = h.state().camera.to_screen(probe);
+    let before = pos(h.state().camera.to_screen(probe));
     gesture(&mut h, |t| {
         let dx = 60.0 * t;
         [pos2(c.x - 40.0 + dx, c.y), pos2(c.x + 40.0 + dx, c.y)]
     });
-    let moved = h.state().camera.to_screen(probe) - before;
+    let moved = pos(h.state().camera.to_screen(probe)) - before;
     assert!(
         (moved - vec2(60.0, 0.0)).length() < 1.0,
         "the view follows two fingers, moved {moved:?}"
@@ -424,7 +428,7 @@ fn regression_fb20261213f_a_first_window_too_big_for_the_screen_is_maximized_onc
 }
 
 fn tap(h: &mut Harness<'static, App>, at: Point) {
-    let p = h.state().camera.to_screen(at);
+    let p = pos(h.state().camera.to_screen(at));
     h.hover_at(p);
     h.step();
     h.drag_at(p);
@@ -781,7 +785,7 @@ fn on_a_phone_the_status_bar_and_the_test_controls_fit_without_overlap() {
 fn charge_chips() -> Vec<String> {
     critical_core::demolition::Charge::ALL
         .iter()
-        .map(|&c| format!("{}  {} 點", crate::demolish::charge_name(c), c.points()))
+        .map(|&c| format!("{}  {} 點", charge_name(c), c.points()))
         .collect()
 }
 
@@ -910,7 +914,7 @@ fn on_a_phone_the_cost_of_an_expensive_design_stays_clear_of_every_button() {
         let mut h = open(size);
         h.state_mut().load_design(reference(SiteId::Valley));
         h.run();
-        let cost = crate::theme::money(h.state().cost.total);
+        let cost = money(h.state().cost.total);
         let mut all = rects_of(
             &h,
             &[
@@ -993,14 +997,13 @@ fn frame_cost_at_the_limit() {
         !h.state().test.as_ref().is_some_and(|t| t.finished)
     });
     h.state_mut().leave_test();
-    h.state_mut()
-        .start_demolish(crate::demolish::Target::Sandbox);
+    h.state_mut().start_demolish(Target::Sandbox);
     let spots = Spot::all(&h.state().demolition.as_ref().unwrap().design);
     for &s in spots.iter().step_by(3) {
         h.state_mut().add_charge(s, Charge::Small);
     }
     let pick = spots[spots.len() / 2];
-    let at = h.state().camera.to_screen(pick.at(&d));
+    let at = pos(h.state().camera.to_screen(pick.at(&d)));
     h.state_mut().tap_spot(pick);
     frame_times(
         &format!("sandbox, {} charges, hovering one", spots.len() / 3),
@@ -1024,7 +1027,7 @@ fn frame_cost_at_the_limit() {
     for id in [SiteId::Floodplain, SiteId::Stayed] {
         h.state_mut().leave_test();
         h.state_mut().site = id.site();
-        h.state_mut().start_demolish(crate::demolish::Target::Level);
+        h.state_mut().start_demolish(Target::Level);
         let spots = Spot::all(&h.state().demolition.as_ref().unwrap().design);
         for &s in spots.iter().step_by(9) {
             h.state_mut().add_charge(s, Charge::Small);
@@ -1078,7 +1081,7 @@ fn memory_stays_flat_over_many_runs_and_blasts() {
             }
             h.state_mut().leave_test();
             h.state_mut().site = SiteId::Stayed.site();
-            h.state_mut().start_demolish(crate::demolish::Target::Level);
+            h.state_mut().start_demolish(Target::Level);
             h.state_mut().add_charge(Spot::Joint(10), Charge::Small);
             h.state_mut().add_charge(Spot::Joint(25), Charge::Small);
             h.state_mut().detonate();
