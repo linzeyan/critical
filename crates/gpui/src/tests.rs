@@ -715,7 +715,7 @@ fn the_import_dialog_refuses_garbage_and_loads_a_code(cx: &mut TestAppContext) {
         assert!(s.design.members.is_empty());
     });
     assert!(on_screen(cx, "dialog-error"));
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_input(&code);
     tap(cx, "import-ok");
     state(&bridge, cx, |s| {
