@@ -82,7 +82,7 @@ release: check ## Tag VERSION=x.y.z and push it; CI builds and publishes the dow
 	@test -n "$(VERSION)" || { echo "VERSION is required: make release VERSION=x.y.z" >&2; exit 2; }
 	/opt/homebrew/bin/bash scripts/release.sh "$(VERSION)"
 
-bundle: ## Build target/release/Critical.app, universal (SIGN_IDENTITY=... to sign)
+bundle: ## Build target/release/Critical.app and Critical-gpui.app, universal (SIGN_IDENTITY=... to sign)
 	/opt/homebrew/bin/bash scripts/bundle-macos.sh </dev/null
 
 icons: ## Regenerate the app icons from packaging/icon.svg and the favicon

@@ -26,7 +26,13 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - id: pin
+        run: echo "v=$(sed -n 's/^LINT_RUST *:= *//p' Makefile)" >>"$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.pin.outputs.v }}
+      - name: gpui's Linux libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libfreetype-dev
       - id: version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 |
@@ -46,8 +52,11 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - id: pin
+        run: echo "v=$(sed -n 's/^LINT_RUST *:= *//p' Makefile)" >>"$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.pin.outputs.v }}
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Import the Developer ID certificate
         env:
@@ -65,7 +74,7 @@ jobs:
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
           echo "SIGN_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
-      - name: Build and sign Critical.app
+      - name: Build and sign Critical.app and Critical-gpui.app
         env:
           SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: bash scripts/bundle-macos.sh
@@ -75,31 +84,34 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          app=target/release/Critical.app
           auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" "${auth[@]}" --wait --timeout 30m \
-            --output-format json >"$RUNNER_TEMP/notary.json" || true
-          cat "$RUNNER_TEMP/notary.json"
-          read -r id status < <(python3 -I -c '
+          for name in Critical Critical-gpui; do
+            app=target/release/$name.app
+            ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+            xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" "${auth[@]}" --wait --timeout 30m \
+              --output-format json >"$RUNNER_TEMP/notary.json" || true
+            cat "$RUNNER_TEMP/notary.json"
+            read -r id status < <(python3 -I -c '
           import json, sys
           try:
               r = json.load(open(sys.argv[1]))
           except ValueError:
               r = {}
           print(r.get("id", "-"), r.get("status", "-"))' "$RUNNER_TEMP/notary.json")
-          if [ "$status" != Accepted ]; then
-            [ "$id" = - ] || xcrun notarytool log "$id" "${auth[@]}"
-            echo "::error::notarization ended as $status"
-            exit 1
-          fi
-          xcrun stapler staple "$app"
-          xcrun stapler validate "$app"
-          ditto -c -k --keepParent "$app" "Critical-$VERSION-macos-universal.zip"
+            if [ "$status" != Accepted ]; then
+              [ "$id" = - ] || xcrun notarytool log "$id" "${auth[@]}"
+              echo "::error::notarization of $name ended as $status"
+              exit 1
+            fi
+            xcrun stapler staple "$app"
+            xcrun stapler validate "$app"
+            ditto -c -k --keepParent "$app" "$name-$VERSION-macos-universal.zip"
+            rm "$RUNNER_TEMP/notarize.zip"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: macos
-          path: Critical-*-macos-universal.zip
+          path: Critical*-macos-universal.zip
           if-no-files-found: error
 
   windows:
@@ -121,15 +133,21 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - id: pin
+        run: echo "v=$(sed -n 's/^LINT_RUST *:= *//p' Makefile)" >>"$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.pin.outputs.v }}
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked -p critical --target ${{ matrix.target }}
-      - run: cp "target/${{ matrix.target }}/release/critical.exe" "critical-$VERSION-windows-${{ matrix.arch }}.exe"
+      - run: cargo build --release --locked -p critical -p critical-gpui --target ${{ matrix.target }}
+      - run: |
+          for bin in critical critical-gpui; do
+            cp "target/${{ matrix.target }}/release/$bin.exe" "$bin-$VERSION-windows-${{ matrix.arch }}.exe"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
-          path: critical-*-windows-${{ matrix.arch }}.exe
+          path: critical*-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
 
   linux:
@@ -154,9 +172,15 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked -p critical
-      - name: Package the AppImage
+      - id: pin
+        run: echo "v=$(sed -n 's/^LINT_RUST *:= *//p' Makefile)" >>"$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.pin.outputs.v }}
+      - name: gpui's Linux libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - run: cargo build --release --locked -p critical -p critical-gpui
+      - name: Package the AppImages
         env:
           TOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.machine }}.AppImage
           RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${{ matrix.machine }}
@@ -168,16 +192,20 @@ jobs:
           echo "${{ matrix.tool_sha256 }}  $RUNNER_TEMP/appimagetool" | sha256sum -c
           echo "${{ matrix.runtime_sha256 }}  $RUNNER_TEMP/runtime" | sha256sum -c
           chmod +x "$RUNNER_TEMP/appimagetool"
-          mkdir -p AppDir/usr/bin
-          cp target/release/critical AppDir/usr/bin/critical
-          cp packaging/linux/critical.desktop AppDir/critical.desktop
-          cp crates/app/assets/icon.png AppDir/critical.png
-          ln -s usr/bin/critical AppDir/AppRun
-          "$RUNNER_TEMP/appimagetool" --runtime-file "$RUNNER_TEMP/runtime" AppDir "Critical-$VERSION-linux-${{ matrix.arch }}.AppImage"
+          for bin in critical critical-gpui; do
+            dir=AppDir-$bin
+            mkdir -p "$dir/usr/bin"
+            cp "target/release/$bin" "$dir/usr/bin/$bin"
+            cp "packaging/linux/$bin.desktop" "$dir/$bin.desktop"
+            cp crates/app/assets/icon.png "$dir/$bin.png"
+            ln -s "usr/bin/$bin" "$dir/AppRun"
+            name=Critical${bin#critical}
+            "$RUNNER_TEMP/appimagetool" --runtime-file "$RUNNER_TEMP/runtime" "$dir" "$name-$VERSION-linux-${{ matrix.arch }}.AppImage"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
-          path: Critical-*-linux-${{ matrix.arch }}.AppImage
+          path: Critical*-linux-${{ matrix.arch }}.AppImage
           if-no-files-found: error
 
   release:
@@ -210,6 +238,8 @@ jobs:
           - **Windows**：一般電腦下載 `-windows-x64.exe`，ARM 電腦下載 `-windows-arm64.exe`，直接執行，不用安裝。檔案沒有程式碼簽章，第一次執行時若出現「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」。需要支援 OpenGL 2.0 的顯示卡驅動：在虛擬機、遠端桌面或沒有顯示卡驅動的電腦上，程式會直接結束、不會開出視窗，請改用網頁版。
           - **Linux**：x86_64 下載 `-linux-x64.AppImage`，ARM 下載 `-linux-arm64.AppImage`，`chmod +x` 後執行。
 
-          桌面版的存檔放在 `$XDG_DATA_HOME/critical`（預設 `~/.local/share/critical`）。
+          每個桌面平台都有兩個版本，功能相同、可以擇一：檔名開頭 `Critical`／`critical` 的是 egui 版，和網頁版同一套介面；檔名開頭 `Critical-gpui`／`critical-gpui` 的是 gpui 版，Windows 上改用 DirectX 11 畫圖，不需要 OpenGL 2.0。
+
+          桌面版的存檔放在 `$XDG_DATA_HOME/critical`（預設 `~/.local/share/critical`），兩個版本共用同一份。
           EOF
           )"

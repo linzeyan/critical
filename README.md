@@ -33,13 +33,16 @@
 
 ## 桌面版
 
-到 [Releases](https://github.com/linzeyan/critical/releases/latest) 下載，免安裝：
+到 [Releases](https://github.com/linzeyan/critical/releases/latest) 下載，免安裝。桌面版有兩個，功能相同、擇一即可：
+
+- **egui 版**（檔名開頭 `Critical`／`critical`）：和網頁版同一套介面。
+- **gpui 版**（檔名開頭 `Critical-gpui`／`critical-gpui`）：用 [gpui](https://crates.io/crates/gpui) 畫的原生桌面介面；Windows 上用 DirectX 11，不需要 OpenGL。
 
 | 平台 | 檔案 | 怎麼開 |
 |---|---|---|
-| macOS（Apple Silicon、Intel） | `Critical-<版本>-macos-universal.zip` | 解壓縮後把 Critical.app 拖進「應用程式」；已通過 Apple 公證 |
-| Windows | `critical-<版本>-windows-x64.exe`，ARM 電腦用 `-arm64.exe` | 直接執行。檔案沒有程式碼簽章，出現「Windows 已保護您的電腦」時按「其他資訊」→「仍要執行」。需要支援 OpenGL 2.0 的顯示卡驅動：虛擬機、遠端桌面或沒有顯示卡驅動的電腦打不開，請改用網頁版 |
-| Linux | `Critical-<版本>-linux-x64.AppImage`，ARM 用 `-arm64.AppImage` | `chmod +x` 後執行 |
+| macOS（Apple Silicon、Intel） | `Critical-<版本>-macos-universal.zip`、`Critical-gpui-<版本>-macos-universal.zip` | 解壓縮後把 .app 拖進「應用程式」；已通過 Apple 公證 |
+| Windows | `critical-<版本>-windows-x64.exe`、`critical-gpui-<版本>-windows-x64.exe`，ARM 電腦用 `-arm64.exe` | 直接執行。檔案沒有程式碼簽章，出現「Windows 已保護您的電腦」時按「其他資訊」→「仍要執行」。egui 版需要支援 OpenGL 2.0 的顯示卡驅動：虛擬機、遠端桌面或沒有顯示卡驅動的電腦打不開，請改用 gpui 版或網頁版 |
+| Linux | `Critical-<版本>-linux-x64.AppImage`、`Critical-gpui-<版本>-linux-x64.AppImage`，ARM 用 `-arm64.AppImage` | `chmod +x` 後執行 |
 
 也可以從原始碼執行：
 
@@ -47,10 +50,11 @@
 git clone https://github.com/linzeyan/critical.git
 cd critical
 make setup   # 需要 rustup 與 mise
-make run
+make run        # egui 版
+make run-gpui   # gpui 版
 ```
 
-存檔放在 `$XDG_DATA_HOME/critical`（預設 `~/.local/share/critical`），macOS、Linux、Windows 都一樣。網頁版存在瀏覽器的 localStorage。
+存檔放在 `$XDG_DATA_HOME/critical`（預設 `~/.local/share/critical`），macOS、Linux、Windows 都一樣，兩個桌面版共用同一份。網頁版存在瀏覽器的 localStorage。
 
 ## 自架網頁版
 
@@ -66,13 +70,13 @@ docker compose up -d --build   # http://localhost:8080；要換 port 用 PORT=90
 
 | 指令 | 做什麼 |
 |---|---|
-| `make run` | 建置並啟動桌面版 |
+| `make run`、`make run-gpui` | 建置並啟動 egui 版、gpui 版 |
 | `make serve` | 網頁版開發伺服器（http://127.0.0.1:8080） |
 | `make check` | push 前跑：格式、clippy（含 wasm）、測試 |
 | `make fonts` | 新增介面文字後重新裁切內嵌字型 |
 
-程式分成兩個 crate：`crates/core` 是不依賴介面的結構分析、場地、造價與分享格式；`crates/app` 是 egui 介面，同一份程式碼編成桌面版和 WebAssembly。
+程式分成三個 crate：`crates/core` 是不依賴介面的結構分析、場地、造價、分享格式、編輯狀態與畫面內容；`crates/app` 是 egui 介面，同一份程式碼編成桌面版和 WebAssembly；`crates/gpui` 是 gpui 桌面介面。
 
 ## 授權
 
-程式碼採 Apache License 2.0（見 `LICENSE`）。內嵌字型 Noto Sans TC 與 JetBrains Mono 採 SIL Open Font License，授權文字在 `crates/app/assets/fonts/`。
+程式碼採 Apache License 2.0（見 `LICENSE`）。內嵌字型 Noto Sans TC 與 JetBrains Mono 採 SIL Open Font License，授權文字在 `crates/app/assets/fonts/`。gpui 版內嵌的勾選圖示取自 [Lucide](https://lucide.dev)（ISC License，見 `crates/gpui/assets/icons/LICENSE`）。
