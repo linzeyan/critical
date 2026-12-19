@@ -1451,11 +1451,14 @@ name = "critical-gpui"
 version = "0.2.0"
 dependencies = [
  "critical-core",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui_platform_linux",
  "gpui_platform_macos",
  "gpui_platform_windows",
+ "ron",
+ "serde_json",
 ]
 
 [[package]]

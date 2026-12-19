@@ -101,7 +101,7 @@ pub fn install(ctx: &egui::Context) {
         v.faint_bg_color = PAPER;
         v.override_text_color = Some(GRAPHITE);
         v.hyperlink_color = LINK;
-        v.selection.bg_fill = Color32::from_rgb(0xCC, 0xDB, 0xC3);
+        v.selection.bg_fill = c(palette::SELECTION);
         v.selection.stroke = Stroke::new(1.0, GRAPHITE);
         v.window_stroke = Stroke::new(1.0, GRID);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, GRID);

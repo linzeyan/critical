@@ -28,6 +28,7 @@ pub const MARKING_WASH: Rgba = [0x0E, 0x03, 0x0A, 0x14];
 pub const MARKING_HATCH: Rgba = [0x4F, 0x10, 0x39, 0x48];
 
 pub const WHITE: Rgba = rgb(0xFF, 0xFF, 0xFF);
+pub const SELECTION: Rgba = rgb(0xCC, 0xDB, 0xC3);
 
 pub fn force_color(force: f64) -> Rgba {
     if force >= 0.0 { TENSION } else { COMPRESSION }

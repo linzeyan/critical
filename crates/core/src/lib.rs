@@ -9,6 +9,7 @@ mod lu;
 pub mod material;
 pub mod notch;
 pub mod palette;
+pub mod readout;
 pub mod reference;
 pub mod scene;
 pub mod session;

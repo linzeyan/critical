@@ -1,5 +1,6 @@
 use critical_core::chart;
-use critical_core::{FixedKind, MaterialId, Outcome, SIZES_MM, Section, Shape, SiteId, Stability};
+use critical_core::readout::{self, Card, Score, Tone};
+use critical_core::{MaterialId, SIZES_MM, Section, Shape, SiteId};
 use egui::{
     Align, Color32, CornerRadius, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText,
     Stroke, Ui, vec2,
@@ -332,11 +333,7 @@ fn star_readout(app: &Session, ui: &mut Ui) {
             .font(theme::body(16.0))
             .color(if stars > 0 { SAFETY_DEEP } else { MUTED }),
     )
-    .on_hover_text(format!(
-        "★ 通過載重測試\n★★ 造價 ≤ {}\n★★★ 造價 ≤ {}",
-        money(app.site.reference_cost),
-        money(app.site.challenge_cost)
-    ));
+    .on_hover_text(readout::star_hint(app));
 }
 
 fn top_bar(app: &mut Session, ui: &mut Ui) {
@@ -699,46 +696,31 @@ fn summary(app: &mut Session, ui: &mut Ui) {
 
     ui.add_space(10.0);
     section_title(ui, "結構檢查");
+    let check = readout::structure_check(app);
+    ui.label(
+        RichText::new(check.headline)
+            .font(theme::bold(14.0))
+            .color(tone_color(check.tone)),
+    );
+    if let Some(detail) = check.detail {
+        ui.label(RichText::new(detail).color(GRAPHITE_SOFT));
+    }
     let a = &app.analysis;
-    match &a.stability {
-        Stability::Unstable { loose, .. } => {
-            ui.label(
-                RichText::new("▲ 不穩定")
-                    .font(theme::bold(14.0))
-                    .color(COMPRESSION),
-            );
-            let text = if app.design.members.is_empty() {
-                "還沒有桿件。從一端的橋台開始，用三角形把橋面節點撐起來。".to_string()
-            } else {
-                format!(
-                    "有 {} 個節點可以自由移動（畫布上的紅色虛線）。每一格都要是三角形，或加一根斜桿。桿件數＋支承反力數至少要等於節點數 × 2。",
-                    loose.len()
-                )
-            };
-            ui.label(RichText::new(text).color(GRAPHITE_SOFT));
+    if a.is_stable() {
+        kv(ui, "最大應力比", format!("{:.2}", a.max_ratio));
+        if let Some(w) = a.worst_member
+            && ui.link(format!("看最吃力的桿件 #{}", w + 1)).clicked()
+        {
+            app.select_members([w]);
         }
-        Stability::Stable => {
-            if a.passed() {
-                ui.label(
-                    RichText::new("✓ 撐得住")
-                        .font(theme::bold(14.0))
-                        .color(PASS),
-                );
-            } else {
-                let failing = a.members.iter().filter(|r| r.ratio > 1.0).count();
-                ui.label(
-                    RichText::new(format!("✕ {failing} 根桿件會超載"))
-                        .font(theme::bold(14.0))
-                        .color(COMPRESSION),
-                );
-            }
-            kv(ui, "最大應力比", format!("{:.2}", a.max_ratio));
-            if let Some(w) = a.worst_member
-                && ui.link(format!("看最吃力的桿件 #{}", w + 1)).clicked()
-            {
-                app.select_members([w]);
-            }
-        }
+    }
+}
+
+fn tone_color(t: Tone) -> Color32 {
+    match t {
+        Tone::Pass => PASS,
+        Tone::Fail => COMPRESSION,
+        Tone::Miss | Tone::Plain => GRAPHITE,
     }
 }
 
@@ -787,25 +769,7 @@ fn member_details(app: &mut Session, ui: &mut Ui, m: usize) {
         ui.label(RichText::new(format!("{:.2}", r.ratio)).font(theme::mono_bold(20.0)));
         ui.label(RichText::new(icon).font(theme::bold(13.0)).color(color));
     });
-    let tension_governs =
-        r.max_tension / r.tension_capacity >= r.max_compression / r.compression_capacity;
-    let bending_governs = r.max_moment / r.moment_capacity
-        >= (r.max_tension / r.tension_capacity).max(r.max_compression / r.compression_capacity);
-    let why = if r.ratio <= 1.0 {
-        if r.ratio < 0.4 {
-            "還有很多餘裕，可以試試更小的斷面省錢。"
-        } else {
-            "受力在容許範圍內。"
-        }
-    } else if bending_governs {
-        "彎矩太大：節點是剛接的，桿件會跟著彎。加大斷面，或加斜桿讓力改走軸向。"
-    } else if tension_governs {
-        "拉力超過容許值：加大斷面或改用更強的鋼。"
-    } else if stock.slenderness_lambda(len) > 2.25 {
-        "壓力下會挫屈：桿件太細長。加大斷面（方管的 r 比較大）或把它縮短。"
-    } else {
-        "壓力超過容許值：加大斷面或改用更強的鋼。"
-    };
+    let why = readout::member_advice(&r, stock);
     ui.label(RichText::new(why).color(GRAPHITE_SOFT));
 
     ui.add_space(12.0);
@@ -857,14 +821,7 @@ fn chart_box(
 fn joint_details(app: &mut Session, ui: &mut Ui, j: usize) {
     let p = app.design.joints[j];
     let kind = app.site.fixed.get(j).map(|f| f.kind);
-    let title = match kind {
-        Some(FixedKind::Deck) => "橋面節點",
-        Some(FixedKind::Abutment) => "橋台支承",
-        Some(FixedKind::Pier) => "橋墩支承",
-        Some(FixedKind::ArchAbutment) => "拱座",
-        Some(FixedKind::Anchorage) => "錨點",
-        None => "節點",
-    };
+    let title = readout::joint_title(kind);
     section_title(ui, title);
     kv(ui, "x", format!("{:.2} m", p.x));
     kv(ui, "y", format!("{:+.2} m", p.y));
@@ -918,18 +875,8 @@ fn status_bar(app: &mut Session, ui: &mut Ui) {
 }
 
 fn status_verdict(app: &Session, ui: &mut Ui) {
-    let a = &app.analysis;
-    match &a.stability {
-        Stability::Unstable { .. } => {
-            ui.label(RichText::new("▲ 結構不穩定").color(COMPRESSION));
-        }
-        Stability::Stable if a.passed() => {
-            ui.label(RichText::new("✓ 結構穩定，撐得住").color(PASS));
-        }
-        Stability::Stable => {
-            ui.label(RichText::new("✕ 結構穩定，但有桿件超載").color(COMPRESSION));
-        }
-    }
+    let (text, tone) = readout::status_verdict(app);
+    ui.label(RichText::new(text).color(tone_color(tone)));
 }
 
 fn status_counts(app: &Session, ui: &mut Ui) {
@@ -1053,16 +1000,21 @@ fn result_card(app: &mut Session, ui: &mut Ui) {
     if app.mode == Mode::Demolish {
         return crate::demolish::result(app, ui);
     }
-    let Some(t) = &app.test else { return };
-    let outcome = t.collapse.as_ref().map(|c| c.outcome());
-    let passed_done = t.finished && t.analysis.passed() && outcome.is_none();
-    let collapse_done = matches!(outcome, Some(Outcome::Fell | Outcome::Survived));
-    if !passed_done && !collapse_done {
+    let Some(card) = readout::test_card(app) else {
         return;
+    };
+    let (back, again) = show_card(ui, &card);
+    if back {
+        app.back_to_design_showing_failures();
+    } else if again {
+        app.restart_test();
     }
+}
+
+pub fn show_card(ui: &mut Ui, card: &Card) -> (bool, bool) {
     let rect = ui.max_rect();
-    let mut again = false;
-    let mut back = false;
+    let mut primary = false;
+    let mut secondary = false;
     egui::Area::new(egui::Id::unique("result"))
         .fixed_pos(egui::pos2(rect.center().x - 170.0, rect.top() + 18.0))
         .show(ui.ctx(), |ui| {
@@ -1079,85 +1031,42 @@ fn result_card(app: &mut Session, ui: &mut Ui) {
                 })
                 .show(ui, |ui| {
                     ui.set_width(308.0);
-                    if passed_done {
-                        let stars = app.site.stars(t.cost.total, true);
-                        ui.label(
-                            RichText::new("卡車安全通過")
-                                .font(theme::bold(18.0))
-                                .color(PASS),
-                        );
+                    let size = match card.tone {
+                        Tone::Pass | Tone::Plain => 18.0,
+                        Tone::Fail | Tone::Miss => 17.0,
+                    };
+                    ui.label(
+                        RichText::new(&card.title)
+                            .font(theme::bold(size))
+                            .color(tone_color(card.tone)),
+                    );
+                    if let Some(stars) = card.stars {
                         ui.label(
                             RichText::new(star_text(stars))
                                 .font(theme::body(24.0))
                                 .color(SAFETY_DEEP),
                         );
-                        ui.label(
-                            RichText::new(format!("造價 {}", money(t.cost.total)))
-                                .font(theme::mono_bold(15.0)),
-                        );
-                        let next = match stars {
-                            1 => format!(
-                                "壓到 {} 以下可以拿到兩顆星",
-                                money(app.site.reference_cost)
-                            ),
-                            2 => format!(
-                                "壓到 {} 以下可以拿到三顆星",
-                                money(app.site.challenge_cost)
-                            ),
-                            _ => "滿分。換一個場地挑戰看看".to_string(),
-                        };
-                        ui.label(RichText::new(next).color(GRAPHITE_SOFT));
-                    } else {
-                        let failed = t.failed_members();
-                        let on_deck = t.stop_at.is_some_and(|x| x > 0.0);
-                        let head = if t.stop_at.is_none() {
-                            "橋在自己的重量下垮了".to_string()
-                        } else if !on_deck {
-                            "卡車還沒上橋，橋就撐不住自己的重量".to_string()
-                        } else {
-                            format!("卡車開到 {:.1} m 時，橋垮了", t.front)
-                        };
-                        ui.label(
-                            RichText::new(head)
-                                .font(theme::bold(17.0))
-                                .color(COMPRESSION),
-                        );
-                        let detail = if t.stop_at.is_none() {
-                            "結構不穩定：回到設計看紅色虛線，補上斜桿。".to_string()
-                        } else {
-                            let names: Vec<String> = failed
-                                .iter()
-                                .take(4)
-                                .map(|m| format!("#{}", m + 1))
-                                .collect();
-                            let extra = if outcome == Some(Outcome::Survived) {
-                                "其他桿件撐住了，但測試仍然失敗。"
-                            } else {
-                                ""
-                            };
-                            format!(
-                                "先失敗的桿件：{}。{extra}\n點桿件看它的挫屈曲線和影響線。",
-                                names.join("、")
-                            )
-                        };
-                        ui.label(RichText::new(detail).color(GRAPHITE_SOFT));
                     }
+                    if let Some((kind, score)) = &card.score {
+                        let font = match kind {
+                            Score::Cost => theme::mono_bold(15.0),
+                            Score::Points => theme::bold(15.0),
+                        };
+                        ui.label(RichText::new(score).font(font));
+                    }
+                    ui.label(RichText::new(&card.detail).color(GRAPHITE_SOFT));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if primary_button(ui, "回到設計", true).clicked() {
-                            back = true;
+                        if primary_button(ui, card.primary, true).clicked() {
+                            primary = true;
                         }
-                        if ui.button("再看一次").clicked() {
-                            again = true;
+                        if ui.button(card.secondary).clicked() {
+                            secondary = true;
                         }
                     });
                 });
         });
-    if back {
-        app.back_to_design_showing_failures();
-    } else if again {
-        app.restart_test();
-    }
+    (primary, secondary)
 }
 
 fn code_box(ui: &mut Ui, text: &mut String, name: &str, font: egui::TextStyle) {
@@ -1215,10 +1124,7 @@ fn dialogs(app: &mut Session, ctx: &egui::Context) {
                         app.toast(format!("已儲存「{n}」"), ToastKind::Info);
                         keep = false;
                     } else {
-                        app.dialogs.save_error = Some(
-                            "存檔空間滿了，沒有儲存。按取消，到「檔案」選單刪掉幾份不用的存檔再存一次。"
-                                .to_string(),
-                        );
+                        app.dialogs.save_error = Some(readout::STORE_FULL.to_string());
                     }
                 }
                 if ui.button("取消").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -1236,10 +1142,7 @@ fn dialogs(app: &mut Session, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("import")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new("匯入分享連結或代碼").font(theme::bold(16.0)));
-            ui.label(
-                RichText::new("貼上別人給你的連結；會取代目前場地的設計，可以用復原找回。")
-                    .color(MUTED),
-            );
+            ui.label(RichText::new(readout::IMPORT_NOTE).color(MUTED));
             code_box(ui, &mut text, "分享連結或代碼", egui::TextStyle::Body);
             if let Some(err) = &app.dialogs.import_error {
                 ui.label(RichText::new(format!("✕ {err}")).color(COMPRESSION));
@@ -1263,18 +1166,7 @@ fn dialogs(app: &mut Session, ctx: &egui::Context) {
     }
 
     if let Some((kind, text)) = app.dialogs.share.take() {
-        let (title, body, name) = match kind {
-            Shared::Link => (
-                "分享連結已複製",
-                "打開這個連結就會載入同一座橋。設計整個存在連結裡，不會上傳到任何伺服器。",
-                "分享連結",
-            ),
-            Shared::Code => (
-                "設計代碼已複製",
-                "這段 JSON 就是整座橋。貼到「匯入分享連結或代碼」就能載入，也可以存成文字檔自己保管。",
-                "設計代碼",
-            ),
-        };
+        let (title, body, name) = readout::share_text(kind);
         let mut keep = true;
         egui::Modal::new(egui::Id::unique("share")).show(ctx, |ui| {
             ui.set_width(400.0);
@@ -1304,12 +1196,16 @@ fn dialogs(app: &mut Session, ctx: &egui::Context) {
             ui.label(RichText::new("臨界 Critical").font(theme::bold(17.0)));
             ui.label(format!("版本 {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(6.0);
-            ui.label(RichText::new(
-                "2D 桁架橋設計與載重測試。桿件強度與挫屈採 AASHTO LRFD 公式（拉力 φ=0.95、壓力 φ=0.90），載重為 HL-93 設計卡車加 33% 衝擊。造價是遊戲用的數字。",
-            ).color(GRAPHITE_SOFT));
+            ui.label(RichText::new(readout::ABOUT).color(GRAPHITE_SOFT));
             ui.add_space(6.0);
-            ui.label(RichText::new("字型：Noto Sans TC、JetBrains Mono（SIL Open Font License）").font(theme::body(12.0)).color(MUTED));
-            if primary_button(ui, "關閉", true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            ui.label(
+                RichText::new(readout::FONT_CREDIT)
+                    .font(theme::body(12.0))
+                    .color(MUTED),
+            );
+            if primary_button(ui, "關閉", true).clicked()
+                || ui.input(|i| i.key_pressed(Key::Escape))
+            {
                 app.dialogs.about = false;
             }
         });

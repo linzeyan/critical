@@ -1,12 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod canvas;
+mod demolish;
+mod icons;
 mod paint;
+mod panels;
+mod persist;
 mod theme;
+mod ui;
 
 use std::rc::Rc;
 
-use critical_core::SiteId;
+use critical_core::session::Session;
+use critical_core::store::persistence_path;
 use gpui::{App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
 
 fn platform() -> Rc<dyn gpui::Platform> {
@@ -28,21 +35,30 @@ fn open(cx: &mut App) {
         app_id: Some("critical-gpui".into()),
         ..Default::default()
     };
+    let path = persistence_path();
+    let store = path.as_deref().map(persist::load).unwrap_or_default();
+    let mut session = Session::new(store);
+    if let Some(shared) = std::env::args().nth(1) {
+        session.import(&shared);
+    }
     cx.open_window(options, |window, cx| {
         window.set_window_title("臨界 Critical");
-        cx.new(|_| bridge::Bridge::new(SiteId::Creek))
+        let view = cx.new(|cx| bridge::Bridge::new(session, path, window, cx));
+        cx.new(|cx| gpui_component::Root::new(view, window, cx))
     })
     .detach_and_log_err(cx);
 }
 
 fn main() {
-    gpui::Application::with_platform(platform()).run(|cx| {
-        gpui_component::init(cx);
-        theme::install(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        open(cx);
-        cx.activate(true);
-    });
+    gpui::Application::with_platform(platform())
+        .with_assets(icons::Icons)
+        .run(|cx| {
+            gpui_component::init(cx);
+            theme::install(cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            open(cx);
+            cx.activate(true);
+        });
 }
 
 #[cfg(test)]
