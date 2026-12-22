@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "critical"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "critical-core",
  "eframe",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "critical-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "critical-gpui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "critical-core",
  "embed-resource",
