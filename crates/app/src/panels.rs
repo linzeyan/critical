@@ -389,8 +389,10 @@ fn top_bar_compact(app: &mut Session, ui: &mut Ui) {
     });
 }
 
+const FILE_MENU_WIDTH: f32 = 200.0;
+
 fn file_menu(app: &mut Session, ui: &mut Ui) {
-    ui.set_min_width(200.0);
+    ui.set_min_width(FILE_MENU_WIDTH);
     if ui.button("清除這個場地的設計").clicked() {
         app.leave_test();
         app.clear_design();
@@ -420,34 +422,42 @@ fn file_menu(app: &mut Session, ui: &mut Ui) {
                 .font(theme::body(12.0))
                 .color(MUTED),
         );
-        for (i, name, site) in saves {
-            ui.horizontal(|ui| {
-                if ui.button(format!("{name}  ·  {site}")).clicked() {
-                    if let Some(d) = app.store.saves[i].design() {
-                        app.leave_test();
-                        app.load_design(d);
-                        app.toast(format!("已開啟「{name}」"), ToastKind::Info);
-                    }
-                    ui.close();
-                }
-                let confirm = app.dialogs.confirm_delete_save == Some(i);
-                let label = if confirm { "確定刪除" } else { "✕" };
-                let b = egui::Button::new(RichText::new(label).color(COMPRESSION)).frame(confirm);
-                if ui
-                    .add(b)
-                    .on_hover_text("刪除這個存檔（再按一次確定）")
-                    .clicked()
-                {
-                    if confirm {
-                        app.store.saves.remove(i);
-                        app.dialogs.confirm_delete_save = None;
-                        app.dirty_store = true;
-                    } else {
-                        app.dialogs.confirm_delete_save = Some(i);
-                    }
+        let below = 6.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
+        let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - below;
+        egui::ScrollArea::vertical()
+            .max_height(room)
+            .show(ui, |ui| {
+                ui.set_min_width(FILE_MENU_WIDTH);
+                for (i, name, site) in saves {
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("{name}  ·  {site}")).clicked() {
+                            if let Some(d) = app.store.saves[i].design() {
+                                app.leave_test();
+                                app.load_design(d);
+                                app.toast(format!("已開啟「{name}」"), ToastKind::Info);
+                            }
+                            ui.close();
+                        }
+                        let confirm = app.dialogs.confirm_delete_save == Some(i);
+                        let label = if confirm { "確定刪除" } else { "✕" };
+                        let b = egui::Button::new(RichText::new(label).color(COMPRESSION))
+                            .frame(confirm);
+                        if ui
+                            .add(b)
+                            .on_hover_text("刪除這個存檔（再按一次確定）")
+                            .clicked()
+                        {
+                            if confirm {
+                                app.store.saves.remove(i);
+                                app.dialogs.confirm_delete_save = None;
+                                app.dirty_store = true;
+                            } else {
+                                app.dialogs.confirm_delete_save = Some(i);
+                            }
+                        }
+                    });
                 }
             });
-        }
     }
     ui.separator();
     if ui.button("複製分享連結").clicked() {

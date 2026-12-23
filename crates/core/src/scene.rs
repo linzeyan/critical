@@ -76,6 +76,36 @@ pub enum Shape {
     },
 }
 
+impl Shape {
+    fn reaches(&self, view: Bounds) -> bool {
+        let around = |points: &[Px], width: f32| {
+            let mut b = Bounds::from_two(points[0], points[0]);
+            for p in points {
+                b.min = px(b.min.x.min(p.x), b.min.y.min(p.y));
+                b.max = px(b.max.x.max(p.x), b.max.y.max(p.y));
+            }
+            b.expand(width).intersects(view)
+        };
+        let reach = |s: &Stroke| s.width * 2.0 + 1.0;
+        let width = |s: &Option<Stroke>| s.as_ref().map_or(1.0, reach);
+        match self {
+            Shape::Line { a, b, stroke } => around(&[*a, *b], reach(stroke)),
+            Shape::Path { points, stroke } => !points.is_empty() && around(points, reach(stroke)),
+            Shape::Polygon { points, stroke, .. } => {
+                !points.is_empty() && around(points, width(stroke))
+            }
+            Shape::Rect { rect, stroke, .. } => rect.expand(width(stroke)).intersects(view),
+            Shape::Circle {
+                center,
+                radius,
+                stroke,
+                ..
+            } => around(&[*center], radius + width(stroke)),
+            Shape::Text { .. } | Shape::Clip { .. } => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Align(pub f32, pub f32);
 
@@ -276,6 +306,7 @@ pub fn canvas(s: &Session, hover: Option<Px>, fonts: &dyn Measure) -> Canvas {
     }
     toast(&mut p, s);
     out.shapes = p.shapes;
+    out.shapes.retain(|shape| shape.reaches(s.camera.rect));
     out.cursor = match (s.mode, s.tool, &s.drag) {
         (_, _, Some(Drag::Pan)) => Cursor::Grabbing,
         (Mode::Design, Tool::Joint | Tool::Member, _) => Cursor::Crosshair,
@@ -1216,6 +1247,39 @@ mod tests {
                 _ => vec![],
             })
             .collect()
+    }
+
+    /// Zoomed in, an abutment is thousands of concrete dots off the window; drawing
+    /// them made every pointer move slow. What crosses the window must stay, even
+    /// when both of its ends are outside.
+    #[test]
+    fn a_zoomed_in_canvas_keeps_only_what_reaches_the_window() {
+        let mut s = session(SiteId::TwoSpan);
+        s.load_design(crate::reference::at_the_limit());
+        s.camera.scale = crate::view::MAX_SCALE;
+        let member = s
+            .design
+            .members
+            .iter()
+            .position(|m| {
+                let (a, b) = (s.design.joints[m.a], s.design.joints[m.b]);
+                (a.y - b.y).abs() == 1.5
+            })
+            .unwrap();
+        let m = s.design.members[member];
+        let (a, b) = (s.design.joints[m.a], s.design.joints[m.b]);
+        s.camera.center = a.lerp(b, 0.5);
+        s.camera.rect = Bounds::from_center_size(px(500.0, 400.0), px(60.0, 60.0));
+        let (a, b) = (s.camera.to_screen(a), s.camera.to_screen(b));
+        assert!(!s.camera.rect.contains(a) && !s.camera.rect.contains(b));
+        let shapes = canvas(&s, None, &Fixed).shapes;
+        assert!(
+            shapes
+                .iter()
+                .any(|x| matches!(x, Shape::Line { a: p, b: q, .. } if (*p, *q) == (a, b))),
+            "the member across the window is gone"
+        );
+        assert!(shapes.len() < 200, "{} shapes for one member", shapes.len());
     }
 
     /// A design that overloads a member marks it while the truck stands at the failure:

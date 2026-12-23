@@ -7,14 +7,16 @@ use critical_core::view::{Bounds as CBounds, Px};
 use critical_core::{MaterialId, SIZES_MM, Section, Shape, SiteId, Support, chart};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, InteractiveElement,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement, SharedString,
+    IntoElement, ListSizingBehavior, MouseButton, MouseMoveEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::*, px,
+    uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, Textarea};
 use gpui_component::popover::Popover;
 use gpui_component::radio::Radio;
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::{Slider, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, Selectable as _, h_flex, v_flex};
@@ -25,6 +27,9 @@ use crate::theme::{MONO, color};
 use crate::ui::{
     Face, body, card, kv, muted, section_title, separator, small, soft, text, vseparator, well,
 };
+
+const MENU_REST: f32 = 340.0;
+const SAVE_ROW: f32 = 32.0;
 
 pub fn tone_color(t: Tone) -> Rgba {
     match t {
@@ -106,6 +111,52 @@ pub fn space(h: f32) -> AnyElement {
 fn tip(s: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let s: SharedString = s.into();
     move |window, cx| Tooltip::new(s.clone()).build(window, cx)
+}
+
+fn save_row(weak: &WeakEntity<Bridge>, i: usize, cx: &App) -> Option<AnyElement> {
+    let bridge = weak.upgrade()?;
+    let s = &bridge.read(cx).s;
+    let save = s.store.saves.get(i)?;
+    let site = SiteId::from_key(&save.site).map_or("?", |id| id.site().name);
+    let armed = s.dialogs.confirm_delete_save == Some(i);
+    let open = menu_item(("open-save", i), format!("{}  ·  {site}", save.name))
+        .debug_selector(|| format!("open-save-{i}"))
+        .flex_1()
+        .on_click(on(weak, move |b, window, cx| {
+            b.file_open = false;
+            let save = &b.s.store.saves[i];
+            let name = save.name.clone();
+            if let Some(d) = save.design() {
+                b.s.leave_test();
+                b.s.load_design(d);
+                b.s.toast(format!("已開啟「{name}」"), ToastKind::Info);
+            }
+            window.focus(&b.focus, cx);
+        }));
+    let delete = Button::new(("delete-save", i))
+        .debug_selector(|| format!("delete-save-{i}"))
+        .when(!armed, |b| b.ghost())
+        .label(if armed { "確定刪除" } else { "✕" })
+        .text_color(color(palette::COMPRESSION))
+        .tooltip("刪除這個存檔（再按一次確定）")
+        .on_click(on(weak, move |b, _, _| {
+            if armed {
+                b.s.store.saves.remove(i);
+                b.s.dialogs.confirm_delete_save = None;
+                b.s.dirty_store = true;
+            } else {
+                b.s.dialogs.confirm_delete_save = Some(i);
+            }
+        }));
+    Some(
+        h_flex()
+            .w_full()
+            .pt(px(2.))
+            .gap(px(4.))
+            .child(open)
+            .child(delete)
+            .into_any_element(),
+    )
 }
 
 impl Bridge {
@@ -221,18 +272,8 @@ impl Bridge {
     }
 
     fn file_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let saves: Vec<(usize, String, String)> = self
-            .s
-            .store
-            .saves
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let site = SiteId::from_key(&s.site).map_or("?", |id| id.site().name);
-                (i, s.name.clone(), site.to_string())
-            })
-            .collect();
-        let confirm = self.s.dialogs.confirm_delete_save;
+        let count = self.s.store.saves.len();
+        let scroll = self.saves_scroll.clone();
         let weak = cx.entity().downgrade();
         let toggled = weak.clone();
         Popover::new("file-menu")
@@ -254,7 +295,7 @@ impl Bridge {
                     .label("檔案")
                     .h(px(32.)),
             )
-            .content(move |_, _, _| {
+            .content(move |_, window, _| {
                 let item =
                     |id: &'static str,
                      label: &'static str,
@@ -276,54 +317,31 @@ impl Bridge {
                     }))
                     .child(separator().my(px(4.)))
                     .child(item("save-as", "另存新檔…", Bridge::open_save));
-                if saves.is_empty() {
+                if count == 0 {
                     list = list.child(muted("還沒有存檔").px(px(8.)).py(px(4.)));
                 } else {
-                    list =
-                        list.child(text("開啟存檔", 12.0, Face::Body, palette::MUTED).px(px(8.)));
-                    for (i, name, site) in &saves {
-                        let (i, opened) = (*i, name.clone());
-                        let armed = confirm == Some(i);
-                        list = list.child(
-                            h_flex()
-                                .w_full()
-                                .gap(px(4.))
+                    let bridge = weak.clone();
+                    let room = window.viewport_size().height - px(MENU_REST);
+                    let room = ((room / px(SAVE_ROW)).floor() - 0.5) * px(SAVE_ROW);
+                    list = list
+                        .child(text("開啟存檔", 12.0, Face::Body, palette::MUTED).px(px(8.)))
+                        .child(
+                            div()
+                                .relative()
+                                .mt(px(-2.))
                                 .child(
-                                    menu_item(("open-save", i), format!("{name}  ·  {site}"))
-                                        .debug_selector(|| format!("open-save-{i}"))
-                                        .flex_1()
-                                        .on_click(on(&weak, move |b, window, cx| {
-                                            b.file_open = false;
-                                            if let Some(d) = b.s.store.saves[i].design() {
-                                                b.s.leave_test();
-                                                b.s.load_design(d);
-                                                b.s.toast(
-                                                    format!("已開啟「{opened}」"),
-                                                    ToastKind::Info,
-                                                );
-                                            }
-                                            window.focus(&b.focus, cx);
-                                        })),
+                                    uniform_list("saves", count, move |range, _, cx| {
+                                        range
+                                            .filter_map(|i| save_row(&bridge, i, cx))
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .with_sizing_behavior(ListSizingBehavior::Infer)
+                                    .track_scroll(&scroll)
+                                    .w_full()
+                                    .max_h(room),
                                 )
-                                .child(
-                                    Button::new(("delete-save", i))
-                                        .debug_selector(|| format!("delete-save-{i}"))
-                                        .when(!armed, |b| b.ghost())
-                                        .label(if armed { "確定刪除" } else { "✕" })
-                                        .text_color(color(palette::COMPRESSION))
-                                        .tooltip("刪除這個存檔（再按一次確定）")
-                                        .on_click(on(&weak, move |b, _, _| {
-                                            if armed {
-                                                b.s.store.saves.remove(i);
-                                                b.s.dialogs.confirm_delete_save = None;
-                                                b.s.dirty_store = true;
-                                            } else {
-                                                b.s.dialogs.confirm_delete_save = Some(i);
-                                            }
-                                        })),
-                                ),
+                                .vertical_scrollbar(&scroll),
                         );
-                    }
                 }
                 list.child(separator().my(px(4.)))
                     .child(item("share-link", "複製分享連結", Bridge::copy_link))

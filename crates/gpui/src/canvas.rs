@@ -162,6 +162,9 @@ impl Bridge {
                             b.tooltip = drawn.tooltip.clone();
                             drawn
                         });
+                        if drawn.animating {
+                            window.request_animation_frame();
+                        }
                         paint::draw(window, cx, &drawn.shapes);
                     },
                 )

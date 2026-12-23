@@ -6,7 +6,7 @@ use critical_core::scene::Cursor;
 use critical_core::session::{Key, Session};
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, Styled, Subscription, Window, div, px,
+    ParentElement, Render, Styled, Subscription, UniformListScrollHandle, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::slider::{SliderEvent, SliderState};
@@ -33,6 +33,7 @@ pub struct Bridge {
     pub exaggeration: Entity<SliderState>,
     pub slider_max: [f32; 3],
     pub file_open: bool,
+    pub saves_scroll: UniformListScrollHandle,
     pub site_open: bool,
     started: Instant,
     last: f64,
@@ -92,6 +93,7 @@ impl Bridge {
             exaggeration,
             slider_max: [last, 1.0, 1.0],
             file_open: false,
+            saves_scroll: UniformListScrollHandle::new(),
             site_open: false,
             started: Instant::now(),
             last: 0.0,
@@ -234,11 +236,15 @@ impl Bridge {
         cx.notify();
     }
 
+    fn sync_clock(&mut self) {
+        self.s.now = self.started.elapsed().as_secs_f64();
+    }
+
     fn tick(&mut self, window: &mut Window) {
-        let now = self.started.elapsed().as_secs_f64();
+        self.sync_clock();
+        let now = self.s.now;
         let dt = (now - self.last).min(0.05);
         self.last = now;
-        self.s.now = now;
         self.s.advance(dt);
         if let Some(t) = &self.s.toast
             && t.until <= now
@@ -268,6 +274,8 @@ impl Render for Bridge {
             .id("bridge")
             .key_context("Bridge")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, _, _, _| this.sync_clock()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sync_clock()))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, _| {
                 if e.keystroke.key == "space" {

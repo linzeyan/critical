@@ -1313,3 +1313,88 @@ fn a_shared_link_opens_the_window_on_its_design(cx: &mut TestAppContext) {
         "a bad link leaves the usual start"
     );
 }
+/// A long list of saves must not push the rest of the menu, or the saves
+/// themselves, out of the window: they could not be opened or deleted.
+#[gpui::test]
+fn regression_fb20261224d_every_save_and_menu_item_is_reachable_with_many_saves(
+    cx: &mut TestAppContext,
+) {
+    let (bridge, cx, d) = with_warren(cx);
+    let window =
+        cx.update(|window, _| gpui::Bounds::new(point(px(0.), px(0.)), window.viewport_size()));
+    setup(&bridge, cx, |s| {
+        for i in 0..60 {
+            s.store.save_as(&format!("第 {i} 座"), &d).unwrap();
+        }
+        s.clear_design();
+    });
+    tap(cx, "file");
+    for item in ["save-as", "import", "about"] {
+        let r = cx.debug_bounds(item).expect(item);
+        assert!(
+            window.contains(&r.origin) && window.contains(&r.bottom_right()),
+            "{item} at {r:?} is off the window"
+        );
+    }
+    let first = center(cx, "open-save-0");
+    scroll(cx, first, -100_000.0, Modifiers::none());
+    let r = cx
+        .debug_bounds("open-save-59")
+        .expect("the last save is laid out");
+    assert!(
+        window.contains(&r.origin) && window.contains(&r.bottom_right()),
+        "the last save at {r:?} is off the window"
+    );
+    tap(cx, "open-save-59");
+    state(&bridge, cx, |s| assert_eq!(s.design, d));
+}
+
+/// The panel promises to play how an unstable design gives way; a ghost that
+/// only moves when the pointer does shows one frozen frame of it. It must also
+/// stop, or an idle window burns CPU for as long as the design stays unstable.
+#[gpui::test]
+fn regression_fb20261224b_an_unstable_design_plays_its_mechanism_and_then_stops(
+    cx: &mut TestAppContext,
+) {
+    let (bridge, cx) = open(cx);
+    setup(&bridge, cx, |s| {
+        let mut d = Design::new(&s.site);
+        let top = d
+            .add_joint(&s.site, critical_core::Point::new(2.0, 3.0))
+            .unwrap();
+        d.add_member(0, top, Stock::DEFAULT).unwrap();
+        d.add_member(top, 1, Stock::DEFAULT).unwrap();
+        s.load_design(d);
+        assert!(!s.analysis.is_stable());
+    });
+    assert!(
+        frame(cx) > 0,
+        "nothing asked for the next frame of the mechanism"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(3400));
+    assert!(idles(cx), "the mechanism never stops repainting");
+}
+
+/// A window left alone paints nothing, so its clock stands still; a key pressed
+/// after that must still show its message for the full time.
+#[gpui::test]
+fn regression_fb20261224c_a_message_after_a_quiet_spell_is_still_shown(cx: &mut TestAppContext) {
+    let (bridge, cx, _) = with_warren(cx);
+    setup(&bridge, cx, |s| {
+        s.selection.clear();
+        s.selection.joints.insert(0);
+    });
+    cx.simulate_keystrokes("v");
+    assert!(idles(cx));
+    std::thread::sleep(std::time::Duration::from_millis(3600));
+    cx.simulate_keystrokes("delete");
+    frame(cx);
+    state(&bridge, cx, |s| {
+        assert!(
+            s.toast.is_some(),
+            "the message was gone before it was drawn"
+        )
+    });
+}
+
+mod stress;

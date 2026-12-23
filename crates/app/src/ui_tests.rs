@@ -1063,6 +1063,38 @@ fn rss_mb() -> f64 {
 }
 
 #[test]
+#[ignore = "load test: cargo test --release -p critical full_store_menu -- --ignored --nocapture"]
+fn full_store_menu_cost() {
+    let mut h = open(DESKTOP);
+    let big = critical_core::reference::at_the_limit();
+    let store = &mut h.state_mut().store;
+    store.save_as("第 0 座", &big).unwrap();
+    let one = store.size();
+    store.save_as("第 1 座", &big).unwrap();
+    let kept = (STORE_BUDGET - one) / (store.size() - one) - 3;
+    let entry = store.saves.pop().unwrap();
+    for i in 1..kept {
+        let mut save = entry.clone();
+        save.name = format!("第 {i} 座");
+        store.saves.push(save);
+    }
+    h.run();
+    println!(
+        "{} saves, rss {:.0} MB",
+        h.state().store.saves.len(),
+        rss_mb()
+    );
+    h.get_by_label("檔案").click();
+    frame_times("open the menu", &mut h, 3, |_, _| true);
+    let at = h.get_by_label("另存新檔…").rect().center();
+    frame_times("menu open, pointer moving", &mut h, 60, |h, i| {
+        h.hover_at(at + vec2((i % 9) as f32, (i % 7) as f32));
+        true
+    });
+    println!("rss {:.0} MB", rss_mb());
+}
+
+#[test]
 #[ignore = "load test: cargo test --release -p critical memory_stays_flat -- --ignored --nocapture"]
 fn memory_stays_flat_over_many_runs_and_blasts() {
     use critical_core::demolition::{Charge, Spot};
@@ -1107,4 +1139,44 @@ fn memory_stays_flat_over_many_runs_and_blasts() {
             h.state().undo.len()
         );
     }
+}
+
+#[test]
+fn regression_fb20261224a_every_save_and_menu_item_is_reachable_with_many_saves() {
+    let mut h = open(crate::MIN_SIZE);
+    let window = Rect::from_min_size(Pos2::ZERO, crate::MIN_SIZE.into());
+    let d = warren(&SiteId::Creek.site(), 4.0, Stock::DEFAULT);
+    for i in 0..60 {
+        let name = format!("第 {i} 座");
+        h.state_mut().store.save_as(&name, &d).unwrap();
+    }
+    h.run();
+    h.get_by_label("檔案").click();
+    h.run();
+    for item in ["另存新檔…", "匯入分享連結或代碼…", "關於臨界"] {
+        let r = h.get_by_label(item).rect();
+        assert!(window.contains_rect(r), "{item} at {r:?} is off the window");
+    }
+    let site = SiteId::Creek.site().name;
+    let first = h.get_by_label(&format!("第 0 座  ·  {site}")).rect();
+    h.hover_at(first.center());
+    h.step();
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -100_000.0),
+        modifiers: Modifiers::NONE,
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run();
+    let name = format!("第 59 座  ·  {site}");
+    let last = h.get_by_label(&name);
+    let r = last.rect();
+    assert!(
+        window.contains_rect(r),
+        "the last save at {r:?} is off the window"
+    );
+    last.click();
+    h.run();
+    assert_eq!(h.state().design, d);
 }
