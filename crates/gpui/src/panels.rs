@@ -1408,6 +1408,19 @@ impl Bridge {
                     text(readout::FONT_CREDIT, 12.0, Face::Body, palette::MUTED)
                         .pt(px(6.))
                         .into_any_element(),
+                    h_flex()
+                        .child(
+                            text(readout::SPONSOR, 14.0, Face::Body, palette::LINK)
+                                .id("sponsor")
+                                .debug_selector(|| "sponsor".into())
+                                .py(px(6.))
+                                .cursor_pointer()
+                                .hover(|d| d.underline())
+                                .on_click(|_: &ClickEvent, _, cx| {
+                                    cx.open_url(readout::SPONSOR_URL)
+                                }),
+                        )
+                        .into_any_element(),
                     self.dialog_buttons(
                         primary("about-close", "關閉").on_click(cx.listener(
                             |this, _: &ClickEvent, window, cx| this.close_dialogs(window, cx),

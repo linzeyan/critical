@@ -1213,6 +1213,11 @@ fn dialogs(app: &mut Session, ctx: &egui::Context) {
                     .font(theme::body(12.0))
                     .color(MUTED),
             );
+            ui.add(
+                egui::Hyperlink::from_label_and_url(readout::SPONSOR, readout::SPONSOR_URL)
+                    .open_in_new_tab(true),
+            );
+            ui.add_space(6.0);
             if primary_button(ui, "關閉", true).clicked()
                 || ui.input(|i| i.key_pressed(Key::Escape))
             {

@@ -182,6 +182,19 @@ fn an_open_dialog_takes_the_keyboard_and_escape_closes_it(cx: &mut TestAppContex
     cx.read(|cx| assert!(!bridge.read(cx).s.dialogs.about));
 }
 
+#[gpui::test]
+fn the_sponsor_link_opens_the_support_page(cx: &mut TestAppContext) {
+    let (bridge, cx) = open(cx);
+    cx.update(|_, cx| bridge.update(cx, |b, _| b.s.dialogs.about = true));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url(), None);
+    tap(cx, "sponsor");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://linzeyan.github.io/zh-tw/support/")
+    );
+}
+
 type Edge = [(i64, i64); 2];
 
 fn edges(d: &Design) -> BTreeSet<Edge> {

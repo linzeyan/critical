@@ -284,6 +284,8 @@ pub fn star_hint(s: &Session) -> String {
 }
 
 pub const ABOUT: &str = "2D 桁架橋設計與載重測試。桿件強度與挫屈採 AASHTO LRFD 公式（拉力 φ=0.95、壓力 φ=0.90），載重為 HL-93 設計卡車加 33% 衝擊。造價是遊戲用的數字。";
+pub const SPONSOR: &str = "贊助開發";
+pub const SPONSOR_URL: &str = "https://linzeyan.github.io/zh-tw/support/";
 pub const FONT_CREDIT: &str = "字型：Noto Sans TC、JetBrains Mono（SIL Open Font License）";
 pub const STORE_FULL: &str =
     "存檔空間滿了，沒有儲存。按取消，到「檔案」選單刪掉幾份不用的存檔再存一次。";

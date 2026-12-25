@@ -236,7 +236,7 @@ fn regression_fb20261213d_every_dialog_fits_the_smallest_window() {
     let window = Rect::from_min_size(Pos2::ZERO, crate::MIN_SIZE.into());
     type Show = fn(&mut App);
     let dialogs: [(Show, &[&str]); 7] = [
-        (|a| a.dialogs.about = true, &["關閉"]),
+        (|a| a.dialogs.about = true, &["贊助開發", "關閉"]),
         (
             |a| a.dialogs.save_as = Some(String::new()),
             &["儲存", "取消"],
@@ -278,6 +278,23 @@ fn regression_fb20261213d_every_dialog_fits_the_smallest_window() {
         h.state_mut().dialogs = Default::default();
         h.run();
     }
+}
+
+#[test]
+fn the_sponsor_link_opens_beside_the_game_not_in_its_place() {
+    let mut h = open(DESKTOP);
+    h.state_mut().dialogs.about = true;
+    h.run();
+    h.get_by_label("贊助開發").click();
+    let opened = (0..3).any(|_| {
+        h.step();
+        let commands = &h.output().platform_output.commands;
+        commands.iter().any(|c| {
+            matches!(c, egui::OutputCommand::OpenUrl(o)
+                if o.new_tab && o.url == "https://linzeyan.github.io/zh-tw/support/")
+        })
+    });
+    assert!(opened);
 }
 
 #[test]
