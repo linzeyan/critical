@@ -7,7 +7,7 @@ use egui::{
 };
 
 use critical_core::session::{Key as Press, Mode, Session, Shared, Side, ToastKind, Tool};
-use critical_core::text::{money, star_text};
+use critical_core::text::{money, ratio_text, star_text};
 
 use crate::app::App;
 use crate::paint;
@@ -601,7 +601,7 @@ fn tools(app: &mut Session, ui: &mut Ui) {
     section_title(ui, "顯示");
     if design {
         ui.checkbox(&mut app.show_ratios, "用顏色顯示應力比")
-            .on_hover_text("藍＝拉、紅＝壓，越深越接近容許值；✕ 是超載");
+            .on_hover_text("藍＝拉、紅＝壓，越深越接近容許值；✕ 是超過容許值");
         if ui
             .checkbox(&mut app.show_mechanism, "不穩定時播放垮掉的樣子")
             .changed()
@@ -613,6 +613,14 @@ fn tools(app: &mut Session, ui: &mut Ui) {
     }
     ui.add_space(8.0);
     legend(ui);
+    if app.mode == Mode::Test {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(readout::test_note())
+                .font(theme::body(11.5))
+                .color(MUTED),
+        );
+    }
 }
 
 fn legend(ui: &mut Ui) {
@@ -717,7 +725,7 @@ fn summary(app: &mut Session, ui: &mut Ui) {
     }
     let a = &app.analysis;
     if a.is_stable() {
-        kv(ui, "最大應力比", format!("{:.2}", a.max_ratio));
+        kv(ui, "最大應力比", ratio_text(a.max_ratio));
         if let Some(w) = a.worst_member
             && ui.link(format!("看最吃力的桿件 #{}", w + 1)).clicked()
         {
@@ -770,13 +778,13 @@ fn member_details(app: &mut Session, ui: &mut Ui, m: usize) {
     kv(ui, "最大壓力", format!("{:.0} kN", r.max_compression));
     kv(ui, "最大彎矩", format!("{:.1} kN·m", r.max_moment));
     let (icon, color) = if r.ratio > 1.0 {
-        ("✕ 超載", COMPRESSION)
+        ("✕ 超過容許值", COMPRESSION)
     } else {
         ("✓ 安全", PASS)
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new("應力比").color(GRAPHITE_SOFT));
-        ui.label(RichText::new(format!("{:.2}", r.ratio)).font(theme::mono_bold(20.0)));
+        ui.label(RichText::new(ratio_text(r.ratio)).font(theme::mono_bold(20.0)));
         ui.label(RichText::new(icon).font(theme::bold(13.0)).color(color));
     });
     let why = readout::member_advice(&r, stock);
@@ -798,11 +806,7 @@ fn member_details(app: &mut Session, ui: &mut Ui, m: usize) {
             .font(theme::body(11.5))
             .color(MUTED),
     );
-    let truck = app
-        .test
-        .as_ref()
-        .filter(|t| t.collapse.is_none())
-        .map(|t| t.front);
+    let truck = app.test.as_ref().filter(|t| !t.collapsing).map(|t| t.front);
     chart_box(ui, |p, rect, at| {
         chart::influence(p, rect, analysis, m, truck, at)
     });
@@ -894,15 +898,17 @@ fn status_counts(app: &Session, ui: &mut Ui) {
     ui.label(RichText::new(format!("桿件 {}", app.design.members.len())).font(theme::mono(12.0)));
     ui.label(RichText::new(format!("節點 {}", app.design.joints.len())).font(theme::mono(12.0)));
     if a.is_stable() {
-        ui.label(RichText::new(format!("最大應力比 {:.2}", a.max_ratio)).font(theme::mono(12.0)));
+        ui.label(
+            RichText::new(format!("最大應力比 {}", ratio_text(a.max_ratio)))
+                .font(theme::mono(12.0)),
+        );
     }
 }
 
 fn test_bar(app: &mut Session, ui: &mut Ui) {
     let Some(t) = &app.test else { return };
-    let (playing, finished, collapsing) = (t.playing, t.finished, t.collapse.is_some());
+    let (playing, finished, collapsing) = (t.playing, t.finished, t.collapsing);
     let end = t.end();
-    let limit = t.stop_at.unwrap_or(end);
     let mut front = t.front;
     let mut speed = t.speed;
     let mut ex = t.exaggeration;
@@ -917,7 +923,7 @@ fn test_bar(app: &mut Session, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("卡車").color(MUTED));
             let width = (ui.available_width() - 90.0).max(60.0);
-            truck_slider(ui, &mut front, limit, collapsing, width);
+            truck_slider(ui, &mut front, end, collapsing, width);
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("變形放大").color(MUTED));
@@ -930,7 +936,7 @@ fn test_bar(app: &mut Session, ui: &mut Ui) {
             ui.separator();
             ui.label(RichText::new("卡車").color(MUTED));
             let width = (ui.available_width() - 420.0).max(120.0);
-            truck_slider(ui, &mut front, limit, collapsing, width);
+            truck_slider(ui, &mut front, end, collapsing, width);
             ui.separator();
             speed_chips(ui, &mut speed);
             ui.separator();
@@ -978,11 +984,11 @@ fn play_buttons(
     }
 }
 
-fn truck_slider(ui: &mut Ui, front: &mut f64, limit: f64, collapsing: bool, width: f32) {
+fn truck_slider(ui: &mut Ui, front: &mut f64, end: f64, collapsing: bool, width: f32) {
     ui.add_enabled_ui(!collapsing, |ui| {
         ui.spacing_mut().slider_width = width;
         let _ = ui
-            .add(egui::Slider::new(front, 0.0..=limit.max(0.01)).show_value(false))
+            .add(egui::Slider::new(front, 0.0..=end.max(0.01)).show_value(false))
             .accessible_name("卡車位置");
     });
     ui.label(RichText::new(format!("{:5.1} m", *front)).font(theme::mono(12.5)));

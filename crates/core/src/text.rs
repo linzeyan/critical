@@ -14,6 +14,14 @@ pub fn money(v: f64) -> String {
     format!("{}${out}", if n < 0 { "-" } else { "" })
 }
 
+pub fn ratio_text(ratio: f64) -> String {
+    if ratio.is_finite() {
+        format!("{ratio:.2}")
+    } else {
+        "挫屈".to_string()
+    }
+}
+
 pub fn star_text(stars: u8) -> String {
     (0..3).map(|i| if i < stars { '★' } else { '☆' }).collect()
 }
@@ -99,5 +107,11 @@ mod tests {
     fn star_text_has_three_slots() {
         assert_eq!(star_text(0), "☆☆☆");
         assert_eq!(star_text(2), "★★☆");
+    }
+
+    #[test]
+    fn a_member_past_its_buckling_load_says_so_instead_of_infinity() {
+        assert_eq!(ratio_text(0.984), "0.98");
+        assert_eq!(ratio_text(f64::INFINITY), "挫屈");
     }
 }

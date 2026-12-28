@@ -950,14 +950,14 @@ fn test(p: &mut Painter, app: &Session, out: &mut Canvas) {
     let span = app.site.span;
     let d = &t.design;
 
-    if let Some(c) = &t.collapse {
-        let at = c.joints();
+    if t.collapsing {
+        let at = t.sim.joints();
         deck(p, &cam, at, deck_count, true);
-        if t.stop_at.is_some() {
+        if t.sim.front().is_some() {
             truck(p, &cam, at, deck_count, span, t.front);
         }
-        wreck(p, &cam, &app.site, d, c);
-        out.animating |= !c.finished();
+        wreck(p, &cam, &app.site, d, &t.sim);
+        out.animating |= !t.sim.finished();
         return;
     }
 
@@ -967,8 +967,8 @@ fn test(p: &mut Painter, app: &Session, out: &mut Canvas) {
     let moved: Vec<Point> = d
         .joints
         .iter()
-        .enumerate()
-        .map(|(j, q)| *q + a.displacement_at(j, front).scale(k))
+        .zip(t.shape())
+        .map(|(q, now)| *q + (now - *q).scale(k))
         .collect();
     deck(p, &cam, &moved, deck_count, false);
     truck(p, &cam, &moved, deck_count, span, front);
@@ -1282,10 +1282,10 @@ mod tests {
         assert!(shapes.len() < 200, "{} shapes for one member", shapes.len());
     }
 
-    /// A design that overloads a member marks it while the truck stands at the failure:
+    /// A member past its code capacity is marked while the truck stands where it happens:
     /// the red ✕ is how the player finds what to fix.
     #[test]
-    fn an_overloaded_member_is_marked_where_the_test_stops() {
+    fn an_overloaded_member_is_marked_where_it_passes_the_code() {
         let mut s = session(SiteId::Creek);
         let site = s.site.clone();
         let weak = crate::SIZES_MM
@@ -1307,11 +1307,8 @@ mod tests {
             })
             .unwrap();
         s.load_design(weak);
+        let over = s.analysis.positions[s.analysis.first_failure.unwrap()];
         s.start_test();
-        let t = s.test.as_mut().unwrap();
-        t.playing = false;
-        let stop = t.stop_at.unwrap();
-        t.front = stop - 0.05;
         let marks = |s: &Session| {
             canvas(s, None, &Fixed)
                 .shapes
@@ -1322,11 +1319,12 @@ mod tests {
                 })
                 .count()
         };
+        s.scrub(over - 0.05);
         let before = marks(&s);
-        s.scrub(stop);
+        s.scrub(over);
         assert!(
             marks(&s) > before,
-            "the failing members get a ✕ at the failure"
+            "a member gets its ✕ where the truck first takes it past the code"
         );
     }
 

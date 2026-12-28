@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::collapse::TRUCK_SPEED;
 use crate::demolition::{self, Charge, Effect, Goal, Level, Plan, STEP, Spot, Verdict};
 use crate::geom::segment_distance;
 use crate::store::{PUBLIC_URL, Store};
@@ -11,6 +12,7 @@ pub const JOINT_HIT: f32 = 11.0;
 pub const MEMBER_HIT: f32 = 7.0;
 const SPOT_PICK: f32 = 12.0;
 const HISTORY: usize = 200;
+const STRIDE: f64 = TRUCK_SPEED * STEP;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -124,8 +126,11 @@ pub struct TestRun {
     pub front: f64,
     pub playing: bool,
     pub speed: f64,
-    pub stop_at: Option<f64>,
-    pub collapse: Option<Collapse>,
+    pub sim: Collapse,
+    pub collapsing: bool,
+    frames: Vec<Vec<Point>>,
+    broke_at: Option<f64>,
+    clock: f64,
     pub exaggeration: f32,
     pub auto_exaggeration: f32,
     pub show_values: bool,
@@ -140,14 +145,41 @@ impl TestRun {
     }
 
     pub fn failed_members(&self) -> Vec<usize> {
-        self.analysis
-            .first_failure
-            .map(|p| self.analysis.failing_at(p))
-            .unwrap_or_default()
+        if self.sim.first_break().is_some() {
+            self.sim.first_broken()
+        } else {
+            self.analysis.overloaded()
+        }
     }
 
     pub fn animating(&self) -> bool {
-        self.playing || self.collapse.as_ref().is_some_and(|c| !c.finished())
+        self.playing || self.collapsing && !self.sim.finished()
+    }
+
+    pub fn broke_at(&self) -> Option<f64> {
+        self.broke_at
+    }
+
+    pub fn shape(&self) -> Vec<Point> {
+        let last = self.frames.len() - 1;
+        let at = (self.front / STRIDE).clamp(0.0, last as f64);
+        let i = at as usize;
+        let (a, b) = (&self.frames[i], &self.frames[(i + 1).min(last)]);
+        let t = at - i as f64;
+        a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect()
+    }
+
+    fn drive_to(&mut self, front: f64) {
+        let mut reached = (self.frames.len() - 1) as f64 * STRIDE;
+        while self.broke_at.is_none() && reached < front {
+            self.sim.step(STEP);
+            self.frames.push(self.sim.joints().to_vec());
+            reached = (self.frames.len() - 1) as f64 * STRIDE;
+            if self.sim.first_break().is_some() {
+                self.broke_at = Some(reached);
+            }
+        }
+        self.front = self.broke_at.map_or(front, |b| front.min(b));
     }
 }
 
@@ -590,21 +622,27 @@ impl Session {
         self.drag = None;
         self.pending = None;
         let analysis = self.analysis.clone();
-        let peak = analysis.peak_displacement();
+        let sim = if analysis.is_stable() {
+            Collapse::crossing(&self.design, &self.site)
+        } else {
+            Collapse::new(&self.design, &self.site, None, &[])
+        };
+        let peak = analysis.sagging_front().map_or(0.0, |front| {
+            let parked = Collapse::new(&self.design, &self.site, Some(front), &[]);
+            let joints = parked.joints().iter().zip(&self.design.joints);
+            joints.map(|(p, q)| p.dist(*q)).fold(0.0, f64::max)
+        });
         let auto = if peak > 1e-9 {
             (0.45 / peak as f32).clamp(1.0, 400.0)
         } else {
             1.0
         };
-        let stop_at = analysis.first_failure.map(|p| analysis.positions[p]);
-        let collapse = if analysis.is_stable() {
-            None
-        } else {
-            Some(Collapse::new(&self.design, &self.site, None, &[]))
-        };
         self.test = Some(TestRun {
-            stop_at,
-            collapse,
+            frames: vec![sim.joints().to_vec()],
+            sim,
+            collapsing: !analysis.is_stable(),
+            broke_at: None,
+            clock: 0.0,
             design: self.design.clone(),
             analysis,
             front: 0.0,
@@ -645,9 +683,14 @@ impl Session {
     pub fn advance(&mut self, dt: f64) {
         self.advance_demolition(dt);
         let Some(t) = &mut self.test else { return };
-        if let Some(c) = &mut t.collapse {
-            c.step(dt * t.speed.min(1.0));
-            if c.finished() && !t.finished {
+        if t.collapsing {
+            t.clock += dt * t.speed.min(1.0);
+            while t.clock >= STEP && !t.sim.finished() {
+                t.sim.step(STEP);
+                t.clock -= STEP;
+            }
+            t.front = t.sim.front().unwrap_or(0.0);
+            if t.sim.finished() {
                 t.finished = true;
                 t.playing = false;
             }
@@ -656,18 +699,12 @@ impl Session {
         if !t.playing || t.finished {
             return;
         }
-        const TRUCK_SPEED: f64 = 6.0;
-        t.front += dt * TRUCK_SPEED * t.speed;
-        if let Some(stop) = t.stop_at
-            && t.front >= stop
-        {
-            t.front = stop;
-            let failing = t.failed_members();
-            t.collapse = Some(Collapse::new(&t.design, &self.site, Some(stop), &failing));
+        t.drive_to((t.front + dt * TRUCK_SPEED * t.speed).min(t.end()));
+        if t.broke_at.is_some_and(|b| t.front >= b) {
+            t.collapsing = true;
             return;
         }
         if t.front >= t.end() {
-            t.front = t.end();
             t.finished = true;
             t.playing = false;
         }
@@ -681,10 +718,9 @@ impl Session {
 
     pub fn scrub(&mut self, front: f64) {
         if let Some(t) = &mut self.test
-            && t.collapse.is_none()
+            && !t.collapsing
         {
-            let limit = t.stop_at.unwrap_or(t.end());
-            t.front = front.clamp(0.0, limit);
+            t.drive_to(front.clamp(0.0, t.end()));
             t.playing = false;
         }
     }
@@ -1396,5 +1432,113 @@ mod tests {
         assert!(s.demolition.as_ref().unwrap().plan.is_empty());
         s.press(Key::Escape, 1200.0);
         assert_eq!(s.mode, Mode::Design);
+    }
+
+    fn bars(mm: u16) -> Design {
+        let stock = Stock {
+            material: crate::MaterialId::Carbon,
+            section: crate::Section::new(crate::Shape::Bar, mm).unwrap(),
+        };
+        crate::reference::warren(&SiteId::Creek.site(), 4.0, stock)
+    }
+
+    fn finish(s: &mut Session) {
+        for _ in 0..60 * 30 {
+            if s.test.as_ref().unwrap().finished {
+                return;
+            }
+            s.advance(1.0 / 60.0);
+        }
+        panic!("the test never finished");
+    }
+
+    #[test]
+    fn a_bridge_short_of_the_code_can_hold_the_real_truck_but_earns_nothing() {
+        let mut s = creek();
+        s.load_design(bars(100));
+        assert!(!s.analysis.passed());
+        s.start_test();
+        finish(&mut s);
+        let t = s.test.as_ref().unwrap();
+        assert!(!t.collapsing && t.sim.first_break().is_none());
+        assert_eq!(s.store.stars(SiteId::Creek), 0);
+        let card = crate::readout::test_card(&s).unwrap();
+        assert_eq!(card.title, "橋沒垮，但不合規範");
+        assert_eq!(card.stars, None);
+        let over = s.analysis.overloaded();
+        s.back_to_design_showing_failures();
+        assert_eq!(
+            s.selection.members.iter().copied().collect::<Vec<_>>(),
+            over
+        );
+    }
+
+    #[test]
+    fn dragging_the_truck_ahead_cannot_skip_the_place_where_the_bridge_breaks() {
+        let mut played = creek();
+        played.load_design(bars(90));
+        played.start_test();
+        while !played.test.as_ref().unwrap().collapsing {
+            played.advance(1.0 / 144.0);
+        }
+        let broke = played.test.as_ref().unwrap().broke_at();
+        assert!(broke.is_some_and(|x| x > 4.0));
+
+        let mut dragged = creek();
+        dragged.load_design(bars(90));
+        dragged.start_test();
+        dragged.scrub(f64::MAX);
+        let t = dragged.test.as_ref().unwrap();
+        assert_eq!((Some(t.front), t.broke_at()), (broke, broke));
+        assert!(!t.collapsing && !t.playing);
+        dragged.scrub(3.0);
+        assert_eq!(dragged.test.as_ref().unwrap().front, 3.0);
+        dragged.toggle_play();
+        finish(&mut dragged);
+        finish(&mut played);
+        let end = |s: &Session| s.test.as_ref().unwrap().sim.joints().to_vec();
+        assert_eq!(end(&dragged), end(&played));
+        let title = crate::readout::test_card(&dragged).unwrap().title;
+        assert_eq!(
+            title,
+            format!("卡車開到 {:.1} m 時，橋垮了", broke.unwrap())
+        );
+    }
+
+    #[test]
+    fn losing_a_spare_member_fails_the_test_without_a_collapse() {
+        let mut s = creek();
+        let site = s.site.clone();
+        let stock = |mm| Stock {
+            material: crate::MaterialId::Hsla,
+            section: crate::Section::new(crate::Shape::Bar, mm).unwrap(),
+        };
+        let strong = crate::reference::braced(&site, 4.0, stock(150));
+        let snaps = |d: &Design| {
+            let mut c = Collapse::crossing(d, &site);
+            while c.first_break().is_none() && c.front().unwrap() < site.span {
+                c.step(STEP);
+            }
+            c.first_break().is_some_and(|t| t > 0.0)
+        };
+        let (spare, d) = (0..strong.members.len())
+            .flat_map(|i| [30, 40, 50, 60].map(|mm| (i, mm)))
+            .map(|(i, mm)| {
+                let mut d = strong.clone();
+                d.members[i].stock = stock(mm);
+                (i, d)
+            })
+            .find(|(_, d)| snaps(d))
+            .expect("one thin brace snaps under the truck");
+        s.load_design(d);
+        s.start_test();
+        finish(&mut s);
+        let t = s.test.as_ref().unwrap();
+        assert_eq!(t.sim.outcome(), crate::Outcome::Survived);
+        assert_eq!(t.failed_members(), [spare]);
+        assert_eq!(s.store.stars(SiteId::Creek), 0);
+        let card = crate::readout::test_card(&s).unwrap();
+        assert!(card.title.ends_with("有桿件斷了"), "{}", card.title);
+        assert!(card.detail.contains("橋沒有垮"), "{}", card.detail);
     }
 }

@@ -2,7 +2,7 @@ use critical_core::palette::{self, Rgba};
 use critical_core::readout::{self, Card, Score, Tone};
 use critical_core::scene::{self, Painter};
 use critical_core::session::{Mode, Shared, Side, Target, ToastKind, Tool};
-use critical_core::text::{money, star_text};
+use critical_core::text::{money, ratio_text, star_text};
 use critical_core::view::{Bounds as CBounds, Px};
 use critical_core::{MaterialId, SIZES_MM, Section, Shape, SiteId, Support, chart};
 use gpui::{
@@ -698,7 +698,7 @@ impl Bridge {
                     .debug_selector(|| "show-ratios".into())
                     .label("用顏色顯示應力比")
                     .checked(self.s.show_ratios)
-                    .tooltip("藍＝拉、紅＝壓，越深越接近容許值；✕ 是超載")
+                    .tooltip("藍＝拉、紅＝壓，越深越接近容許值；✕ 是超過容許值")
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.s.show_ratios = *v;
                         cx.notify();
@@ -731,6 +731,11 @@ impl Bridge {
             );
         }
         out.push(legend().into_any_element());
+        if self.s.mode == Mode::Test {
+            out.push(
+                text(readout::test_note(), 11.5, Face::Body, palette::MUTED).into_any_element(),
+            );
+        }
         out
     }
 
@@ -810,7 +815,7 @@ impl Bridge {
         }
         let a = &s.analysis;
         if a.is_stable() {
-            out.push(kv("最大應力比", format!("{:.2}", a.max_ratio), true).into_any_element());
+            out.push(kv("最大應力比", ratio_text(a.max_ratio), true).into_any_element());
             if let Some(w) = a.worst_member {
                 out.push(
                     text(
@@ -889,7 +894,7 @@ impl Bridge {
         out.push(kv("最大壓力", format!("{:.0} kN", r.max_compression), true).into_any_element());
         out.push(kv("最大彎矩", format!("{:.1} kN·m", r.max_moment), true).into_any_element());
         let (icon, ink) = if r.ratio > 1.0 {
-            ("✕ 超載", palette::COMPRESSION)
+            ("✕ 超過容許值", palette::COMPRESSION)
         } else {
             ("✓ 安全", palette::PASS)
         };
@@ -898,7 +903,7 @@ impl Bridge {
                 .gap(px(8.))
                 .child(soft("應力比"))
                 .child(text(
-                    format!("{:.2}", r.ratio),
+                    ratio_text(r.ratio),
                     20.0,
                     Face::MonoBold,
                     palette::GRAPHITE,
@@ -976,7 +981,7 @@ impl Bridge {
                 .s
                 .test
                 .as_ref()
-                .filter(|t| t.collapse.is_none())
+                .filter(|t| !t.collapsing)
                 .map(|t| t.front);
             chart::influence(p, rect, analysis, m, truck, at);
         }
@@ -1041,7 +1046,7 @@ impl Bridge {
             .child(count(format!("桿件 {}", self.s.design.members.len())))
             .child(count(format!("節點 {}", self.s.design.joints.len())))
             .when(a.is_stable(), |d| {
-                d.child(count(format!("最大應力比 {:.2}", a.max_ratio)))
+                d.child(count(format!("最大應力比 {}", ratio_text(a.max_ratio))))
             })
             .child(div().flex_1())
             .child(muted(self.s.tool.hint()))
@@ -1052,11 +1057,11 @@ impl Bridge {
         let Some(t) = &self.s.test else {
             return div().into_any_element();
         };
-        let (playing, finished, collapsing) = (t.playing, t.finished, t.collapse.is_some());
-        let limit = t.stop_at.unwrap_or(t.end()).max(0.01) as f32;
+        let (playing, finished, collapsing) = (t.playing, t.finished, t.collapsing);
+        let end = t.end().max(0.01) as f32;
         let (front, speed, ex, auto) = (t.front, t.speed, t.exaggeration, t.auto_exaggeration);
         let [_, mut truck_max, mut ex_max] = self.slider_max;
-        sync_slider(&self.truck, &mut truck_max, limit, front as f32, window, cx);
+        sync_slider(&self.truck, &mut truck_max, end, front as f32, window, cx);
         sync_slider(
             &self.exaggeration,
             &mut ex_max,

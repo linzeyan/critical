@@ -607,16 +607,20 @@ pub fn dead_loads(design: &Design, site: &Site, removed: &[bool], factored: bool
     loads
 }
 
+pub(crate) fn bearing(site: &Site, x: f64) -> Option<(usize, f64)> {
+    if x < -1e-9 || x > site.span + 1e-9 {
+        return None;
+    }
+    let i = ((x / PANEL).floor() as usize).min(site.deck_count() - 2);
+    Some((i, ((x - i as f64 * PANEL) / PANEL).clamp(0.0, 1.0)))
+}
+
 pub fn add_truck(loads: &mut [Point], site: &Site, front: f64, factored: bool) {
     let factor = if factored { FACTOR_LL * IMPACT } else { 1.0 };
-    let panels = site.deck_count() - 1;
     for (offset, p) in AXLES {
-        let x = front + offset;
-        if x < -1e-9 || x > site.span + 1e-9 {
+        let Some((i, t)) = bearing(site, front + offset) else {
             continue;
-        }
-        let i = ((x / PANEL).floor() as usize).min(panels - 1);
-        let t = ((x - i as f64 * PANEL) / PANEL).clamp(0.0, 1.0);
+        };
         loads[i].y -= p * factor * (1.0 - t);
         loads[i + 1].y -= p * factor * t;
     }
@@ -765,8 +769,19 @@ impl Analysis {
         }
     }
 
-    pub fn peak_displacement(&self) -> f64 {
-        self.disp.iter().map(|p| p.len()).fold(0.0, f64::max)
+    pub fn sagging_front(&self) -> Option<f64> {
+        let (i, _) = self
+            .disp
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.len().total_cmp(&b.1.len()))?;
+        Some(self.positions[i / self.joints])
+    }
+
+    pub fn overloaded(&self) -> Vec<usize> {
+        (0..self.members.len())
+            .filter(|&i| self.members[i].ratio > 1.0)
+            .collect()
     }
 
     pub fn max_abs_force(&self) -> f64 {
@@ -820,16 +835,6 @@ impl Analysis {
             .get(position * self.members.len() + member)
             .copied()
             .unwrap_or(0.0)
-    }
-
-    pub fn displacement_at(&self, joint: usize, front: f64) -> Point {
-        if self.positions.is_empty() {
-            return Point::default();
-        }
-        let (i, j, t) = self.bracket(front);
-        let a = self.disp[i * self.joints + joint];
-        let b = self.disp[j * self.joints + joint];
-        a.lerp(b, t)
     }
 
     pub fn failing_at(&self, position: usize) -> Vec<usize> {
@@ -1065,6 +1070,7 @@ mod tests {
             let a = Analysis::run(&design, &site);
             assert!(a.is_stable(), "{id:?}");
             let scale = a.max_abs_force();
+            let sag = a.disp.iter().map(|p| p.len()).fold(0.0, f64::max);
             let model = Model::build(&design, &site, &[], &[]);
             for (pi, &front) in a.positions.iter().enumerate() {
                 let mut loads = dead_loads(&design, &site, &[], true);
@@ -1087,9 +1093,9 @@ mod tests {
                 let (u, _) = solve(&design, &site, &loads);
                 for j in 0..design.joints.len() {
                     let want = model.displacement(&u, j);
-                    let got = a.displacement_at(j, front);
+                    let got = a.disp[pi * a.joints + j];
                     assert!(
-                        got.dist(want) <= 1e-9 * a.peak_displacement(),
+                        got.dist(want) <= 1e-9 * sag,
                         "{id:?} joint {j} at {front} m"
                     );
                 }

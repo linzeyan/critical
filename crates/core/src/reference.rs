@@ -236,14 +236,16 @@ mod tests {
             );
         }
         let site = SiteId::Creek.site();
-        let weak = Stock {
-            material: MaterialId::Carbon,
-            section: Section::new(Shape::Bar, 60).unwrap(),
-        };
-        println!(
-            "weak {}",
-            crate::share::link_fragment(&warren(&site, 3.0, weak))
-        );
+        for (name, mm) in [("weak", 90), ("short", 100)] {
+            let bar = Stock {
+                material: MaterialId::Carbon,
+                section: Section::new(Shape::Bar, mm).unwrap(),
+            };
+            println!(
+                "{name} {}",
+                crate::share::link_fragment(&warren(&site, 4.0, bar))
+            );
+        }
         println!("biggest {}", crate::share::link_fragment(&at_the_limit()));
         let mut unstable = warren(&site, 4.0, Stock::DEFAULT);
         let diagonal = unstable.find_member(3, 9).unwrap();

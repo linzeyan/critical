@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use critical_core::reference::{reference, warren};
-use critical_core::{Analysis, Design, MaterialId, Point, SIZES_MM, Section, Shape, SiteId, Stock};
+use critical_core::{
+    Analysis, Collapse, Design, MaterialId, Point, SIZES_MM, Section, Shape, SiteId, Stock,
+};
 use egui::{
     Event, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2,
     ViewportCommand, ViewportId, pos2, vec2,
@@ -87,10 +89,13 @@ fn fails_partway() -> Design {
             warren(&site, 4.0, stock)
         })
         .find(|d| {
-            let a = Analysis::run(d, &site);
-            a.first_failure.is_some_and(|p| p > a.positions.len() / 4)
+            let mut c = Collapse::crossing(d, &site);
+            while c.first_break().is_none() && c.front().unwrap() < site.span {
+                c.step(1.0 / 60.0);
+            }
+            c.first_break().is_some_and(|t| t > 1.0)
         })
-        .expect("some bar size fails only once the truck is well onto the bridge")
+        .expect("some bar size breaks only once the truck is well onto the bridge")
 }
 
 fn play_to_the_end(h: &mut Harness<'static, App>) {
@@ -134,7 +139,7 @@ fn a_truss_drawn_on_an_empty_site_passes_the_load_test_and_earns_stars() {
     draw_warren(&mut h);
     play_to_the_end(&mut h);
     let app = h.state();
-    assert!(app.test.as_ref().unwrap().collapse.is_none());
+    assert!(!app.test.as_ref().unwrap().collapsing);
     assert!(app.analysis.passed());
     let stars = app.store.stars(SiteId::Creek);
     assert!(stars >= 1, "a passing bridge records at least one star");
@@ -203,14 +208,14 @@ fn regression_fb20261213b_a_paused_failing_test_stops_repainting_even_at_the_fai
     h.get_by_label("‖暫停").click();
     h.step();
     let t = h.state().test.as_ref().unwrap();
-    assert!(!t.playing && t.collapse.is_none() && t.front > 0.0);
+    assert!(!t.playing && !t.collapsing && t.front > 0.0);
     h.try_run()
         .expect("a paused test keeps redrawing a bridge that is not moving");
 
     h.state_mut().scrub(f64::MAX);
     let t = h.state().test.as_ref().unwrap();
     assert!(!t.failed_members().is_empty());
-    assert_eq!(Some(t.front), t.stop_at);
+    assert_eq!(Some(t.front), t.broke_at());
     h.try_run()
         .expect("the failing members are drawn without a pulse that needs redrawing");
 }
@@ -221,7 +226,7 @@ fn a_failing_test_plays_through_the_collapse_and_then_stops_repainting() {
     h.state_mut().load_design(fails_partway());
     h.run();
     play_to_the_end(&mut h);
-    assert!(h.state().test.as_ref().unwrap().collapse.is_some());
+    assert!(h.state().test.as_ref().unwrap().collapsing);
     h.try_run()
         .expect("a finished collapse keeps redrawing a bridge that is not moving");
 }

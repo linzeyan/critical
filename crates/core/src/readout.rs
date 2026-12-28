@@ -1,4 +1,5 @@
-use crate::analysis::MemberResult;
+use crate::analysis::{FACTOR_LL, IMPACT, MemberResult};
+use crate::collapse::TRUCK_SPEED;
 use crate::demolition::FALL_DROP;
 use crate::session::{Session, Target};
 use crate::text::{money, plan_text};
@@ -31,10 +32,11 @@ pub struct Card {
 
 pub fn test_card(s: &Session) -> Option<Card> {
     let t = s.test.as_ref()?;
-    let outcome = t.collapse.as_ref().map(|c| c.outcome());
-    let passed_done = t.finished && t.analysis.passed() && outcome.is_none();
-    let collapse_done = matches!(outcome, Some(Outcome::Fell | Outcome::Survived));
-    if passed_done {
+    if !t.finished {
+        return None;
+    }
+    let failed = t.failed_members();
+    if !t.collapsing && t.analysis.passed() {
         let stars = s.site.stars(t.cost.total, true);
         let next = match stars {
             1 => format!("壓到 {} 以下可以拿到兩顆星", money(s.site.reference_cost)),
@@ -51,45 +53,71 @@ pub fn test_card(s: &Session) -> Option<Card> {
             secondary: "再看一次",
         });
     }
-    if !collapse_done {
-        return None;
-    }
-    let on_deck = t.stop_at.is_some_and(|x| x > 0.0);
-    let title = if t.stop_at.is_none() {
-        "橋在自己的重量下垮了".to_string()
-    } else if !on_deck {
-        "卡車還沒上橋，橋就撐不住自己的重量".to_string()
-    } else {
-        format!("卡車開到 {:.1} m 時，橋垮了", t.front)
-    };
-    let detail = if t.stop_at.is_none() {
-        "結構不穩定：回到設計看紅色虛線，補上斜桿。".to_string()
-    } else {
-        let names: Vec<String> = t
-            .failed_members()
-            .iter()
-            .take(4)
-            .map(|m| format!("#{}", m + 1))
-            .collect();
-        let extra = if outcome == Some(Outcome::Survived) {
-            "其他桿件撐住了，但測試仍然失敗。"
-        } else {
-            ""
-        };
-        format!(
-            "先失敗的桿件：{}。{extra}\n點桿件看它的挫屈曲線和影響線。",
-            names.join("、")
-        )
+    let (title, tone, detail) = match t.sim.first_break() {
+        _ if !t.analysis.is_stable() => (
+            "橋在自己的重量下垮了".to_string(),
+            Tone::Fail,
+            "結構不穩定：回到設計看紅色虛線，補上斜桿。".to_string(),
+        ),
+        None => (
+            "橋沒垮，但不合規範".to_string(),
+            Tone::Miss,
+            format!(
+                "這次最吃力的桿件用到 {:.0}% 的強度，沒有斷。\n規範要留安全餘裕，拿 {:.1} 倍重的卡車檢查：有 {} 根桿件超過容許值，回到設計時會幫你選好。",
+                t.sim.peak_ratio() * 100.0,
+                FACTOR_LL * IMPACT,
+                failed.len(),
+            ),
+        ),
+        Some(at) => {
+            let place = if at == 0.0 {
+                "卡車還沒上橋".to_string()
+            } else {
+                format!("卡車開到 {:.1} m 時", t.broke_at().unwrap_or(t.front))
+            };
+            let names: Vec<String> = failed
+                .iter()
+                .take(4)
+                .map(|m| format!("#{}", m + 1))
+                .collect();
+            let held = t.sim.outcome() == Outcome::Survived;
+            let (title, rest) = if held {
+                (
+                    format!("{place}，有桿件斷了"),
+                    "其他桿件撐住了，橋沒有垮，但測試不算通過。",
+                )
+            } else if at == 0.0 {
+                (format!("{place}，橋就撐不住自己的重量"), "")
+            } else {
+                (format!("{place}，橋垮了"), "")
+            };
+            (
+                title,
+                Tone::Fail,
+                format!(
+                    "先斷的桿件：{}。{rest}\n點桿件看它的挫屈曲線和影響線。",
+                    names.join("、")
+                ),
+            )
+        }
     };
     Some(Card {
         title,
-        tone: Tone::Fail,
+        tone,
         stars: None,
         score: None,
         detail,
         primary: "回到設計",
         secondary: "再看一次",
     })
+}
+
+pub fn test_note() -> String {
+    format!(
+        "粗細、深淺、數字和 ✕ 看規範：卡車放大 {:.1} 倍。變形和斷裂看實際：同一輛卡車不放大，時速 {:.0} 公里開過。",
+        FACTOR_LL * IMPACT,
+        TRUCK_SPEED * 3.6,
+    )
 }
 
 pub fn blast_card(s: &Session) -> Option<Card> {
@@ -156,7 +184,7 @@ pub fn status_verdict(s: &Session) -> (&'static str, Tone) {
     match &s.analysis.stability {
         Stability::Unstable { .. } => ("▲ 結構不穩定", Tone::Fail),
         Stability::Stable if s.analysis.passed() => ("✓ 結構穩定，撐得住", Tone::Pass),
-        Stability::Stable => ("✕ 結構穩定，但有桿件超載", Tone::Fail),
+        Stability::Stable => ("✕ 結構穩定，但有桿件超過規範", Tone::Fail),
     }
 }
 
@@ -187,10 +215,7 @@ pub fn structure_check(s: &Session) -> Check {
             detail: None,
         },
         Stability::Stable => Check {
-            headline: format!(
-                "✕ {} 根桿件會超載",
-                a.members.iter().filter(|r| r.ratio > 1.0).count()
-            ),
+            headline: format!("✕ {} 根桿件超過規範容許值", a.overloaded().len()),
             tone: Tone::Fail,
             detail: None,
         },
@@ -256,7 +281,7 @@ pub fn goal_text(s: &Session) -> Option<(String, String, String)> {
 pub const HOW_TO_DEMOLISH: [&str; 3] = [
     "選炸藥大小，點桿件上任何位置或節點放下去。點已放的炸藥可以調整那裡放幾顆，右鍵拿掉一顆。",
     "炸藥像切割索一樣繞桿件一圈，從四面同時切進去，離炸點越遠切得越淺，疊放的切深相加：方管切過管壁、實心棒切到中心就斷開，沒切斷就只剩缺口內的斷面受力。放在節點上，交會的桿件都會切到。",
-    "切斷之後，剩下的桿件重算受力：不穩定或超載就會一路垮下去。",
+    "切斷之後，橋照實際的重量和強度動起來：剩下的桿件撐不住就跟著斷，一路垮下去。",
 ];
 
 pub fn blast_state(s: &Session) -> Option<(String, &'static str)> {
@@ -283,7 +308,7 @@ pub fn star_hint(s: &Session) -> String {
     )
 }
 
-pub const ABOUT: &str = "2D 桁架橋設計與載重測試。桿件強度與挫屈採 AASHTO LRFD 公式（拉力 φ=0.95、壓力 φ=0.90），載重為 HL-93 設計卡車加 33% 衝擊。造價是遊戲用的數字。";
+pub const ABOUT: &str = "2D 桁架橋設計與載重測試。桿件檢查採 AASHTO LRFD：節點剛接，軸力與彎矩合併（拉力 φ=0.95、壓力 φ=0.90、彎矩 φ=1.00），載重為 HL-93 設計卡車加 33% 衝擊，再乘 1.75。變形、斷裂與崩塌是動力學模擬：同一輛卡車不放大，時速 30 公里開過。造價是遊戲用的數字。";
 pub const SPONSOR: &str = "贊助開發";
 pub const SPONSOR_URL: &str = "https://linzeyan.github.io/zh-tw/support/";
 pub const FONT_CREDIT: &str = "字型：Noto Sans TC、JetBrains Mono（SIL Open Font License）";

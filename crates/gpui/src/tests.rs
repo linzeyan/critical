@@ -800,10 +800,13 @@ fn fails_partway() -> Design {
             warren(&site, 4.0, stock)
         })
         .find(|d| {
-            let a = critical_core::Analysis::run(d, &site);
-            a.first_failure.is_some_and(|p| p > a.positions.len() / 4)
+            let mut c = critical_core::Collapse::crossing(d, &site);
+            while c.first_break().is_none() && c.front().unwrap() < site.span {
+                c.step(1.0 / 60.0);
+            }
+            c.first_break().is_some_and(|t| t > 1.0)
         })
-        .expect("some bar size fails only once the truck is well onto the bridge")
+        .expect("some bar size breaks only once the truck is well onto the bridge")
 }
 
 fn wait_for(
