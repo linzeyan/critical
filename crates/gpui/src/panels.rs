@@ -1059,7 +1059,7 @@ impl Bridge {
         };
         let (playing, finished, collapsing) = (t.playing, t.finished, t.collapsing);
         let end = t.end().max(0.01) as f32;
-        let (front, speed, ex, auto) = (t.front, t.speed, t.exaggeration, t.auto_exaggeration);
+        let (front, speed, ex, auto) = (t.aim(), t.speed, t.exaggeration, t.auto_exaggeration);
         let [_, mut truck_max, mut ex_max] = self.slider_max;
         sync_slider(&self.truck, &mut truck_max, end, front as f32, window, cx);
         sync_slider(

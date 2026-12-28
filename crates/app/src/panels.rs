@@ -909,7 +909,8 @@ fn test_bar(app: &mut Session, ui: &mut Ui) {
     let Some(t) = &app.test else { return };
     let (playing, finished, collapsing) = (t.playing, t.finished, t.collapsing);
     let end = t.end();
-    let mut front = t.front;
+    let aim = t.aim();
+    let mut front = aim;
     let mut speed = t.speed;
     let mut ex = t.exaggeration;
     let auto = t.auto_exaggeration;
@@ -955,7 +956,7 @@ fn test_bar(app: &mut Session, ui: &mut Ui) {
         t.speed = speed;
         t.exaggeration = ex;
     }
-    if (front - t_front(app)).abs() > 1e-9 {
+    if (front - aim).abs() > 1e-9 {
         app.scrub(front);
     }
 }
@@ -1006,10 +1007,6 @@ fn exaggeration_slider(ui: &mut Ui, ex: &mut f32, auto: f32, width: f32) {
         .add(egui::Slider::new(ex, 0.0..=(auto * 3.0).max(1.0)).show_value(false))
         .accessible_name("變形放大");
     ui.label(RichText::new(format!("×{:.0}", *ex)).font(theme::mono(12.0)));
-}
-
-fn t_front(app: &Session) -> f64 {
-    app.test.as_ref().map_or(0.0, |t| t.front)
 }
 
 fn result_card(app: &mut Session, ui: &mut Ui) {

@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 
 use critical_core::demolition::{self, Charge, Level, Plan, STACK_MAX, Spot, Stack};
 use critical_core::design::{MAX_JOINTS, MAX_MEMBERS};
+use critical_core::reference::{at_the_limit, reference};
+use critical_core::session::Session;
+use critical_core::store::Store;
 use critical_core::{Analysis, Collapse, Cost, Design, SiteId, Stock, share};
 
 fn rss_mb() -> f64 {
@@ -292,5 +295,61 @@ fn sandbox_of_thick_bars_notched_everywhere() {
             frames("  playback", c);
             println!("  rss {:.0} MB", rss_mb());
         }
+    }
+}
+
+fn strong() -> Design {
+    use critical_core::{MaterialId, Section, Shape};
+    let mut d = at_the_limit();
+    for m in &mut d.members {
+        m.stock = Stock {
+            material: MaterialId::Hsla,
+            section: Section::new(Shape::Tube, 300).unwrap(),
+        };
+    }
+    d
+}
+
+fn crossed(s: &Session) -> bool {
+    s.test.as_ref().is_some_and(|t| t.front >= t.end() - 1e-9)
+}
+
+#[test]
+#[ignore = "load test"]
+fn a_truck_crossing_played_and_jumped_to_the_end() {
+    let mut designs: Vec<(String, SiteId, Design)> = SiteId::ALL
+        .iter()
+        .map(|&id| (format!("{id:?} reference"), id, reference(id)))
+        .collect();
+    designs.push(("strong limit design".into(), SiteId::TwoSpan, strong()));
+    for (label, id, d) in designs {
+        let mut s = Session::with_store(Store::default(), id);
+        s.load_design(d);
+        let mut start = Vec::new();
+        for _ in 0..5 {
+            timed(&mut start, || s.start_test());
+        }
+        Times(start).report(&format!("{label}: start the test"));
+        for speed in [1.0, 2.0] {
+            s.start_test();
+            s.test.as_mut().unwrap().speed = speed;
+            let mut played = Vec::new();
+            while !s.test.as_ref().unwrap().finished {
+                timed(&mut played, || s.advance(1.0 / 60.0));
+            }
+            assert!(crossed(&s), "{label} holds the truck");
+            Times(played).report(&format!("{label}: frames of 1/60 s at {speed}x"));
+        }
+        let mut jumps = Vec::new();
+        for _ in 0..3 {
+            s.start_test();
+            timed(&mut jumps, || s.scrub(f64::MAX));
+            while s.animating() {
+                timed(&mut jumps, || s.advance(1.0 / 60.0));
+            }
+            assert!(crossed(&s), "{label} holds the truck");
+        }
+        Times(jumps).report(&format!("{label}: frames of three jumps to the end"));
+        println!("{label}: rss {:.0} MB", rss_mb());
     }
 }

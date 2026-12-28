@@ -11,6 +11,7 @@ pub const JOINT_HIT: f32 = 11.0;
 pub const MEMBER_HIT: f32 = 7.0;
 const SPOT_PICK: f32 = 12.0;
 const HISTORY: usize = 200;
+const JUMP_WORK: f64 = 90_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -135,6 +136,7 @@ pub struct TestRun {
     frames: Vec<Frame>,
     broke_at: Option<f64>,
     clock: f64,
+    aim: Option<f64>,
     pub exaggeration: f32,
     pub auto_exaggeration: f32,
     pub show_values: bool,
@@ -157,7 +159,11 @@ impl TestRun {
     }
 
     pub fn animating(&self) -> bool {
-        self.playing || self.collapsing && !self.sim.finished()
+        self.playing || self.aim.is_some() || self.collapsing && !self.sim.finished()
+    }
+
+    pub fn aim(&self) -> f64 {
+        self.aim.unwrap_or(self.front)
     }
 
     pub fn broke_at(&self) -> Option<f64> {
@@ -217,7 +223,11 @@ impl TestRun {
     }
 
     fn drive_to(&mut self, front: f64) {
-        while self.reached() < front && self.simulate() {}
+        let mut left = JUMP_WORK;
+        while self.reached() < front && left > 0.0 && self.simulate() {
+            left -= self.sim.work(STEP);
+        }
+        self.aim = (self.broke_at.is_none() && self.reached() < front).then_some(front);
         self.front = front.min(self.reached());
         let i = self.frames.partition_point(|f| f.front < self.front).max(1) - 1;
         let a = self.frames[i].front;
@@ -695,6 +705,7 @@ impl Session {
             collapsing: !analysis.is_stable(),
             broke_at: None,
             clock: 0.0,
+            aim: None,
             design: self.design.clone(),
             analysis,
             front: 0.0,
@@ -746,6 +757,10 @@ impl Session {
                 t.finished = true;
                 t.playing = false;
             }
+            return;
+        }
+        if let Some(front) = t.aim {
+            t.drive_to(front);
             return;
         }
         if !t.playing || t.finished {
@@ -1541,6 +1556,7 @@ mod tests {
         dragged.load_design(bars(90));
         dragged.start_test();
         dragged.scrub(f64::MAX);
+        arrive(&mut dragged);
         let t = dragged.test.as_ref().unwrap();
         assert_eq!((Some(t.front), t.broke_at()), (broke, broke));
         assert!(!t.collapsing && !t.playing);
@@ -1581,12 +1597,48 @@ mod tests {
         dragged.scrub(f64::MAX);
         for (front, braking, shape) in seen.iter().step_by(7) {
             dragged.scrub(*front);
+            arrive(&mut dragged);
             let t = dragged.test.as_ref().unwrap();
             assert_eq!(t.braking(), *braking, "at {front} m");
             for (a, b) in t.shape().iter().zip(shape) {
                 assert!(a.dist(*b) < 1e-6, "at {front} m");
             }
         }
+    }
+
+    fn arrive(s: &mut Session) {
+        while s.animating() {
+            s.advance(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn a_far_jump_on_a_big_bridge_never_holds_a_frame_for_the_whole_crossing() {
+        let mut s = Session::with_store(Store::default(), SiteId::TwoSpan);
+        let mut d = crate::reference::at_the_limit();
+        for m in &mut d.members {
+            m.stock.section = crate::Section::new(crate::Shape::Tube, 300).unwrap();
+        }
+        s.load_design(d);
+        s.start_test();
+        let slice = |s: &Session| {
+            let t = s.test.as_ref().unwrap();
+            (t.frames.len(), JUMP_WORK / t.sim.work(STEP) + 1.0)
+        };
+        let mut seen = slice(&s).0;
+        s.scrub(f64::MAX);
+        for _ in 0..3 {
+            let (frames, most) = slice(&s);
+            assert!(frames > seen && (frames - seen) as f64 <= most);
+            seen = frames;
+            let t = s.test.as_ref().unwrap();
+            assert!(s.animating() && t.front < t.end() && t.aim() == t.end());
+            s.advance(1.0 / 60.0);
+        }
+        let back = s.test.as_ref().unwrap().front / 2.0;
+        s.scrub(back);
+        let t = s.test.as_ref().unwrap();
+        assert_eq!((t.front, t.aim(), s.animating()), (back, back, false));
     }
 
     #[test]

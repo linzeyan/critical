@@ -32,6 +32,15 @@ pub fn seat_length(span: f64) -> f64 {
     (200.0 + 0.0017 * span * 1000.0) / 1000.0
 }
 
+fn turned(sin: f64, cos: f64) -> f64 {
+    if cos > 0.0 && sin.abs() < 0.01 {
+        let q = sin * sin;
+        sin * (1.0 + q * (1.0 / 6.0 + q * (3.0 / 40.0 + q * (15.0 / 336.0))))
+    } else {
+        sin.atan2(cos)
+    }
+}
+
 #[derive(Clone)]
 pub struct Collapse {
     site: Site,
@@ -219,6 +228,10 @@ impl Collapse {
         (0.9 * 2.0 / omega * ((1.0 + xi * xi).sqrt() - xi)).min(cap)
     }
 
+    pub(crate) fn work(&self, dt: f64) -> f64 {
+        self.elements.len() as f64 * dt / self.h
+    }
+
     pub fn joints(&self) -> &[Point] {
         &self.pos
     }
@@ -363,7 +376,7 @@ impl Collapse {
             let chord = self.pos[b] - self.pos[a];
             let ln = chord.len();
             let (cn, sn) = (chord.x / ln, chord.y / ln);
-            let r = (e.c * sn - e.s * cn).atan2(e.c * cn + e.s * sn);
+            let r = turned(e.c * sn - e.s * cn, e.c * cn + e.s * sn);
             let d = [0.0, 0.0, self.rot[a] - r, ln - e.l, 0.0, self.rot[b] - r];
             let dv = self.vel[b] - self.vel[a];
             let turn = (-dv.x * sn + dv.y * cn) / ln;
@@ -534,6 +547,18 @@ mod tests {
             }
         }
         e
+    }
+
+    #[test]
+    fn the_quick_rotation_of_a_member_is_the_angle_itself() {
+        for i in -2000..=2000 {
+            let angle = i as f64 * 1e-5;
+            let got = turned(angle.sin(), angle.cos());
+            assert!((got - angle).abs() < 1e-17 + 3e-16 * angle.abs(), "{angle}");
+        }
+        for angle in [-3.1, -1.6, -0.5, 0.5, 1.6, 3.1f64] {
+            assert!((turned(angle.sin(), angle.cos()) - angle).abs() < 1e-15);
+        }
     }
 
     #[test]

@@ -247,6 +247,14 @@ mod tests {
             );
         }
         println!("biggest {}", crate::share::link_fragment(&at_the_limit()));
+        let mut strong = at_the_limit();
+        for m in &mut strong.members {
+            m.stock = Stock {
+                material: MaterialId::Hsla,
+                section: Section::new(Shape::Tube, 300).unwrap(),
+            };
+        }
+        println!("strong {}", crate::share::link_fragment(&strong));
         let mut unstable = warren(&site, 4.0, Stock::DEFAULT);
         let diagonal = unstable.find_member(3, 9).unwrap();
         unstable.remove_member(diagonal).unwrap();
