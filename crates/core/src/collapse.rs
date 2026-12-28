@@ -1,15 +1,13 @@
-use crate::analysis::{
-    AXLES, Element, End, TRUCK_LENGTH, add_truck, bearing, dead_loads, rotate, static_state,
-};
+use crate::analysis::{AXLES, Element, End, add_truck, bearing, dead_loads, rotate, static_state};
 use crate::design::Design;
 use crate::geom::Point;
 use crate::material::{GRAVITY, Phi};
 use crate::notch::Notch;
 use crate::site::{PANEL, Site, Support};
+use crate::truck::{Road, Truck};
 
 pub const MAX_TIME: f64 = 6.0;
 pub const FRICTION: f64 = 0.45;
-pub const TRUCK_SPEED: f64 = 30.0 / 3.6;
 const SETTLED: f64 = 0.05;
 const MOVED: f64 = 0.3;
 const FELL: f64 = 1.0;
@@ -32,52 +30,6 @@ pub fn damping_ratio(span: f64) -> f64 {
 
 pub fn seat_length(span: f64) -> f64 {
     (200.0 + 0.0017 * span * 1000.0) / 1000.0
-}
-
-fn chain(diag: &[f64], off: &[f64], rhs: &[f64], held: &[bool]) -> Vec<f64> {
-    let n = diag.len();
-    let (mut c, mut v) = (vec![0.0; n], vec![0.0; n]);
-    for j in 0..n {
-        if held[j] {
-            continue;
-        }
-        let (mut d, mut r) = (diag[j], rhs[j]);
-        if j > 0 && !held[j - 1] {
-            d -= off[j - 1] * c[j - 1];
-            r -= off[j - 1] * v[j - 1];
-        }
-        if j + 1 < n && !held[j + 1] {
-            c[j] = off[j] / d;
-        }
-        v[j] = r / d;
-    }
-    for j in (0..n.saturating_sub(1)).rev() {
-        v[j] -= c[j] * v[j + 1];
-    }
-    v
-}
-
-#[derive(Clone)]
-struct Axle {
-    offset: f64,
-    mass: f64,
-    y: f64,
-    vel: f64,
-    lifted: bool,
-}
-
-#[derive(Clone)]
-struct Truck {
-    front: f64,
-    speed: f64,
-    axles: Vec<Axle>,
-}
-
-struct Wheel {
-    axle: usize,
-    joint: usize,
-    share: [f64; 2],
-    drift: f64,
 }
 
 #[derive(Clone)]
@@ -119,7 +71,7 @@ impl Collapse {
     pub fn crossing(design: &Design, site: &Site) -> Collapse {
         let mut c = Collapse::new(design, site, Some(0.0), &[]);
         if let Some(t) = &mut c.truck {
-            t.speed = TRUCK_SPEED;
+            t.drive(site.span);
         }
         c
     }
@@ -191,20 +143,11 @@ impl Collapse {
         let support: Vec<Option<Support>> = (0..n)
             .map(|j| site.fixed.get(j).and_then(|f| f.support))
             .collect();
-        let truck = front.map(|front| Truck {
-            front,
-            speed: 0.0,
-            axles: AXLES
-                .iter()
-                .map(|&(offset, weight)| Axle {
-                    offset,
-                    mass: weight / GRAVITY,
-                    y: bearing(site, front + offset)
-                        .map_or(0.0, |(i, t)| pos[i].lerp(pos[i + 1], t).y),
-                    vel: 0.0,
-                    lifted: false,
-                })
-                .collect(),
+        let truck = front.map(|front| {
+            let heights = AXLES.map(|(offset, _)| {
+                bearing(site, front + offset).map_or(0.0, |(i, t)| pos[i].lerp(pos[i + 1], t).y)
+            });
+            Truck::parked(front, heights)
         });
         let mut c = Collapse {
             site: site.clone(),
@@ -306,6 +249,10 @@ impl Collapse {
         self.truck.as_ref().map(|t| t.front)
     }
 
+    pub fn braking(&self) -> bool {
+        self.truck.as_ref().is_some_and(Truck::braking)
+    }
+
     pub fn first_break(&self) -> Option<f64> {
         self.broken.iter().flatten().copied().reduce(f64::min)
     }
@@ -339,7 +286,7 @@ impl Collapse {
             self.pending -= self.h;
             self.substep();
         }
-        self.brake();
+        self.steer();
         let fastest = self
             .vel
             .iter()
@@ -352,10 +299,11 @@ impl Collapse {
         } else {
             0.0
         };
-        let rolling = self.truck.as_ref().is_some_and(|t| t.speed > 0.0);
-        if rolling {
-            self.rolled = self.time;
+        if let Some(t) = self.truck.as_ref().filter(|t| t.speed > 0.0) {
             self.calm = 0.0;
+            if !t.stopping() {
+                self.rolled = self.time;
+            }
         }
         if self.calm > 0.5 || self.time - self.rolled >= MAX_TIME {
             self.done = Some(if self.moved() > FELL {
@@ -366,128 +314,35 @@ impl Collapse {
         }
     }
 
-    fn brake(&mut self) {
-        let end = self.site.span + TRUCK_LENGTH;
+    fn steer(&mut self) {
         let wrecked = self.first_break().is_some() && self.moved() > MOVED;
         let Some(t) = &mut self.truck else { return };
-        if t.speed == 0.0 || !(wrecked || t.front >= end) {
-            return;
-        }
-        for a in &mut t.axles {
-            if let Some((i, _)) = bearing(&self.site, t.front + a.offset)
-                && !a.lifted
-            {
-                a.vel -= t.speed * (self.pos[i + 1].y - self.pos[i].y) / PANEL;
-            }
-        }
-        t.speed = 0.0;
-    }
-
-    fn held(&self, j: usize) -> bool {
-        let (p, o) = (self.pos[j], self.origin[j]);
-        match self.support[j] {
-            Some(Support::Pin) => true,
-            Some(Support::Roller) if (p.x - o.x).abs() < self.seat && p.y <= o.y => true,
-            _ => p.y <= self.site.ground_y(p.x),
+        if t.clear_of(self.site.span) {
+            t.park();
+        } else if wrecked && t.speed > 0.0 {
+            t.stop();
         }
     }
 
     fn roll(&mut self, force: &mut [Point], kick: f64) {
-        let Some(mut truck) = self.truck.take() else {
-            return;
-        };
-        truck.front += truck.speed * self.h;
-        let mut wheels: Vec<Wheel> = Vec::with_capacity(truck.axles.len());
-        for (axle, a) in truck.axles.iter().enumerate() {
-            let Some((joint, t)) = bearing(&self.site, truck.front + a.offset) else {
-                continue;
-            };
-            if a.lifted {
-                continue;
-            }
-            let share = [1.0 - t, t];
-            let deck = share[0] * self.pos[joint].y + share[1] * self.pos[joint + 1].y;
-            wheels.push(Wheel {
-                axle,
-                joint,
-                share,
-                drift: (deck - a.y) / self.h,
-            });
-        }
-        let mut push = vec![0.0; truck.axles.len()];
-        if !wheels.is_empty() {
-            let n = self.site.deck_count();
-            let mut held: Vec<bool> = (0..n).map(|j| self.held(j)).collect();
-            for _ in 0..n {
-                let mut diag: Vec<f64> = self.mass[..n].to_vec();
-                let mut off = vec![0.0; n];
-                let mut rhs: Vec<f64> = (0..n)
-                    .map(|j| self.mass[j] * self.vel[j].y + kick * force[j].y)
-                    .collect();
-                for w in &wheels {
-                    let a = &truck.axles[w.axle];
-                    let ([s, t], i) = (w.share, w.joint);
-                    diag[i] += a.mass * s * s;
-                    diag[i + 1] += a.mass * t * t;
-                    off[i] += a.mass * s * t;
-                    let carried = a.mass * (a.vel - w.drift - GRAVITY * kick);
-                    rhs[i] += s * carried;
-                    rhs[i + 1] += t * carried;
-                }
-                let v = chain(&diag, &off, &rhs, &held);
-                let mut settled = true;
-                for j in 0..n {
-                    if held[j] && self.support[j] != Some(Support::Pin) {
-                        let before = if j > 0 { off[j - 1] * v[j - 1] } else { 0.0 };
-                        let after = if j + 1 < n { off[j] * v[j + 1] } else { 0.0 };
-                        if before + after < rhs[j] {
-                            held[j] = false;
-                            settled = false;
-                        }
-                    }
-                }
-                push.fill(0.0);
-                wheels.retain(|w| {
-                    let a = &truck.axles[w.axle];
-                    let deck = w.share[0] * v[w.joint] + w.share[1] * v[w.joint + 1];
-                    let p = a.mass * (deck + w.drift - a.vel + GRAVITY * kick);
-                    push[w.axle] = p.max(0.0);
-                    settled &= p >= 0.0;
-                    p >= 0.0
-                });
-                if settled {
-                    break;
-                }
-            }
-            for w in &wheels {
-                for (j, share) in [w.joint, w.joint + 1].into_iter().zip(w.share) {
-                    force[j].y -= share * push[w.axle] / kick;
-                }
-            }
-        }
-        for (k, a) in truck.axles.iter_mut().enumerate() {
-            if bearing(&self.site, truck.front + a.offset).is_some() {
-                a.lifted = !wheels.iter().any(|w| w.axle == k);
-                a.vel += push[k] / a.mass - GRAVITY * kick;
-            }
-        }
-        self.truck = Some(truck);
-    }
-
-    fn follow(&mut self) {
         let Some(truck) = &mut self.truck else { return };
-        for a in &mut truck.axles {
-            let Some((i, t)) = bearing(&self.site, truck.front + a.offset) else {
-                continue;
-            };
-            let deck = self.pos[i].lerp(self.pos[i + 1], t).y;
-            if a.lifted {
-                a.y += a.vel * self.h;
-            }
-            if !a.lifted || a.y <= deck {
-                a.y = deck;
-                a.lifted = false;
-            }
+        let under: [Option<(usize, f64)>; 3] =
+            std::array::from_fn(|k| bearing(&self.site, truck.axle_x(k)));
+        let road = under.map(|at| {
+            at.map_or(Road::default(), |(i, t)| {
+                let (a, b) = (self.pos[i], self.pos[i + 1]);
+                Road {
+                    height: a.lerp(b, t).y,
+                    rate: self.vel[i].lerp(self.vel[i + 1], t).y,
+                    slope: (b.y - a.y) / PANEL,
+                }
+            })
+        });
+        for (tread, at) in truck.substep(road, kick, self.h).iter().zip(under) {
+            let Some((i, t)) = at else { continue };
+            let push = Point::new(tread.forward, -tread.down);
+            force[i] = force[i] + push.scale(1.0 - t);
+            force[i + 1] = force[i + 1] + push.scale(t);
         }
     }
 
@@ -560,7 +415,6 @@ impl Collapse {
             self.pos[j] = self.pos[j] + self.vel[j].scale(h);
             self.contact(j);
         }
-        self.follow();
         self.time += h;
     }
 
@@ -598,9 +452,10 @@ impl Collapse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::Analysis;
+    use crate::analysis::{Analysis, TRUCK_LENGTH};
     use crate::material::{MaterialId, Section, Shape, Stock};
     use crate::site::{FixedJoint, FixedKind, SiteId};
+    use crate::truck::{BRAKING, TRUCK_SPEED};
 
     fn warren(site: &Site, stock: Stock) -> Design {
         let mut d = Design::new(site);
@@ -796,31 +651,21 @@ mod tests {
         c.beta = 0.0;
     }
 
-    fn axle(mass: f64) -> Axle {
-        Axle {
-            offset: 0.0,
-            mass,
-            y: 0.0,
-            vel: 0.0,
-            lifted: false,
-        }
-    }
-
     #[test]
-    fn a_light_axle_shakes_a_beam_like_the_closed_form_moving_force() {
+    fn a_light_truck_shakes_a_beam_like_the_closed_form_moving_forces() {
         let panels = 8;
         let (site, d, stock) = beam(panels);
         let l = site.span;
         let ei = stock.material.props().e * stock.section.inertia();
+        let light = 1e-4;
         for speed in [TRUCK_SPEED, 2.0 * TRUCK_SPEED, 40.0] {
             let mut c = Collapse::crossing(&d, &site);
             weightless(&mut c);
             let truck = c.truck.as_mut().unwrap();
-            truck.speed = speed;
-            truck.axles = vec![axle(1e-3)];
+            truck.shrink(light);
+            truck.cruise(speed);
             let per_m = c.mass[panels / 2] / PANEL;
-            let force = 1e-3 * GRAVITY;
-            let exact = |t: f64| -> f64 {
+            let one = |force: f64, t: f64| -> f64 {
                 (1..=9)
                     .step_by(2)
                     .map(|n| {
@@ -837,7 +682,10 @@ mod tests {
             while c.front().unwrap() < l - 0.1 {
                 c.step(0.002);
                 let sag = -c.joints()[panels / 2].y;
-                let closed = exact(c.time());
+                let closed: f64 = AXLES
+                    .iter()
+                    .map(|&(x, w)| one(w * light, (c.time() + x / speed).max(0.0)))
+                    .sum();
                 got = got.max(sag);
                 want = want.max(closed);
                 worst = worst.max((sag - closed).abs());
@@ -850,76 +698,66 @@ mod tests {
     }
 
     #[test]
-    fn a_heavy_axle_on_a_sprung_joint_follows_the_equation_of_motion_with_its_own_inertia() {
-        let (site, d, stock) = beam(2);
-        let heavy = 7.0;
-        let mut c = Collapse::crossing(&d, &site);
-        weightless(&mut c);
-        let truck = c.truck.as_mut().unwrap();
-        truck.speed = 20.0;
-        truck.axles = vec![axle(heavy)];
-        let l = site.span;
-        let k = 48.0 * stock.material.props().e * stock.section.inertia() / l.powi(3);
-        let own = c.mass[1];
-        let rate = 20.0 / PANEL;
-        let pull = |w: f64, turn: f64, y: f64, v: f64| {
-            (-heavy * GRAVITY * w - 2.0 * heavy * w * turn * v - k * y) / (own + heavy * w * w)
-        };
-        let (mut y, mut v, mut t) = (0.0f64, 0.0f64, 0.0f64);
-        let h = 1e-5;
-        let parked = heavy * GRAVITY / k;
-        let mut low = (0.0f64, 0.0f64);
-        while c.front().unwrap() < l - 0.05 {
-            c.step(0.001);
-            while t < c.time() {
-                let x = 20.0 * t;
-                let (w, turn) = if x < PANEL {
-                    (x / PANEL, rate)
-                } else {
-                    (2.0 - x / PANEL, -rate)
-                };
-                v += pull(w, turn, y, v) * h;
-                y += v * h;
-                if x < PANEL && x + 20.0 * h >= PANEL {
-                    v += 2.0 * heavy * rate * y / (own + heavy);
-                }
-                t += h;
-            }
-            let got = c.joints()[1].y;
-            low = (low.0.min(got), low.1.min(y));
-            assert!((got - y).abs() < 0.01 * parked, "at {t:.3} s: {got} vs {y}");
+    fn a_bouncing_bridge_and_its_parked_truck_trade_energy_without_losing_any() {
+        let (site, d, _) = beam(4);
+        let front = 2.0 * PANEL + 4.3;
+        let mut c = Collapse::new(&d, &site, Some(front), &[]);
+        c.beta = 0.0;
+        c.weight.fill(0.0);
+        c.h /= 20.0;
+        c.truck.as_mut().unwrap().undamp();
+        for v in &mut c.vel[1..4] {
+            v.y = -0.1;
         }
-        assert!((low.0 / low.1 - 1.0).abs() < 0.01, "{low:?}");
+        let kick: f64 = 0.5 * c.mass[1..4].iter().sum::<f64>() * 0.1 * 0.1;
+        let total = |c: &Collapse| {
+            let t = c.truck.as_ref().unwrap();
+            let deck = std::array::from_fn(|k| {
+                let (i, s) = bearing(&site, t.axle_x(k)).unwrap();
+                c.pos[i].lerp(c.pos[i + 1], s).y
+            });
+            energy(c) + t.energy(deck)
+        };
+        let e0 = total(&c);
+        let (mut worst, mut truck) = (0.0f64, 0.0f64);
+        let still = c.truck.as_ref().unwrap().energy([0.0; 3]);
+        while c.time() < 2.0 && !c.finished() {
+            c.step(0.002);
+            worst = worst.max((total(&c) - e0).abs());
+            truck = truck.max(c.truck.as_ref().unwrap().energy([0.0; 3]) - still);
+        }
+        assert!(worst < 0.03 * kick, "{worst:e} of {kick:e} went missing");
+        assert!(truck > 0.05 * kick, "the truck never moved: {truck:e}");
     }
 
     #[test]
-    fn a_parked_truck_adds_its_mass_to_the_bounce() {
-        let (site, d, stock) = beam(2);
-        let mut c = Collapse::new(&d, &site, Some(PANEL), &[]);
-        c.truck.as_mut().unwrap().axles.truncate(1);
-        c.truck.as_mut().unwrap().axles[0].mass = 7.0;
+    fn a_braking_truck_drags_the_deck_along_as_far_as_the_steel_stretches() {
+        let (mut site, d, stock) = beam(8);
+        site.fixed[8].support = Some(Support::Roller);
+        let mut c = Collapse::crossing(&d, &site);
         weightless(&mut c);
-        let l = site.span;
-        let k = 48.0 * stock.material.props().e * stock.section.inertia() / l.powi(3);
-        let rest = -7.0 * GRAVITY / k;
-        c.pos[1].y = rest;
-        c.start[1].y = rest;
-        c.rot = vec![rest * 3.0 / l, 0.0, -rest * 3.0 / l];
-        c.truck.as_mut().unwrap().axles[0].y = rest;
-        c.truck.as_mut().unwrap().axles[0].vel = -0.05;
-        c.vel[1].y = -0.05;
-        let mut ups = Vec::new();
-        while c.time() < 0.5 && !c.finished() {
-            let before = c.joints()[1].y - rest;
-            c.step(0.0005);
-            let after = c.joints()[1].y - rest;
-            if before < 0.0 && after >= 0.0 {
-                ups.push(c.time());
-            }
+        c.beta = 1e-3;
+        let light = 1e-5;
+        let truck = c.truck.as_mut().unwrap();
+        truck.shrink(light);
+        truck.cruise(TRUCK_SPEED);
+        truck.front = 12.0;
+        truck.stop();
+        let ea = stock.material.props().e * stock.section.area();
+        let (mut moved, mut stretch) = (0.0, 0.0);
+        while c.truck.as_ref().unwrap().speed > 0.5 {
+            c.step(0.001);
+            let t = c.truck.as_ref().unwrap();
+            moved += c.pos[8].x - c.origin[8].x;
+            stretch += (0..3)
+                .map(|k| BRAKING * AXLES[k].1 * light * t.axle_x(k) / ea)
+                .sum::<f64>();
         }
-        let period = 2.0 * std::f64::consts::PI / (k / (c.mass[1] + 7.0)).sqrt();
-        let got = (ups.last().unwrap() - ups[0]) / (ups.len() - 1) as f64;
-        assert!((got - period).abs() < 0.015 * period, "{got} vs {period}");
+        assert!(
+            moved > 0.0 && (moved / stretch - 1.0).abs() < 0.05,
+            "{}",
+            moved / stretch
+        );
     }
 
     #[test]
@@ -928,7 +766,7 @@ mod tests {
         let d = crate::reference::reference(SiteId::Creek);
         let mid = site.deck_count() / 2;
         let mut c = Collapse::crossing(&d, &site);
-        c.truck.as_mut().unwrap().speed = 0.5;
+        c.truck.as_mut().unwrap().cruise(0.5);
         let mut next = 2.0;
         while next < site.span + TRUCK_LENGTH {
             while c.front().unwrap() < next {

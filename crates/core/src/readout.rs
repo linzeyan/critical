@@ -1,8 +1,8 @@
 use crate::analysis::{FACTOR_LL, IMPACT, MemberResult};
-use crate::collapse::TRUCK_SPEED;
 use crate::demolition::FALL_DROP;
 use crate::session::{Session, Target};
 use crate::text::{money, plan_text};
+use crate::truck::TRUCK_SPEED;
 use crate::{FixedKind, Outcome, Stability, Stock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub fn test_card(s: &Session) -> Option<Card> {
 
 pub fn test_note() -> String {
     format!(
-        "粗細、深淺、數字和 ✕ 看規範：卡車放大 {:.1} 倍。變形和斷裂看實際：同一輛卡車不放大，時速 {:.0} 公里開過。",
+        "粗細、深淺、數字和 ✕ 看規範：卡車放大 {:.1} 倍。變形和斷裂看實際：同一輛卡車不放大，時速 {:.0} 公里開過，在橋中央煞一次車。",
         FACTOR_LL * IMPACT,
         TRUCK_SPEED * 3.6,
     )
@@ -308,7 +308,7 @@ pub fn star_hint(s: &Session) -> String {
     )
 }
 
-pub const ABOUT: &str = "2D 桁架橋設計與載重測試。桿件檢查採 AASHTO LRFD：節點剛接，軸力與彎矩合併（拉力 φ=0.95、壓力 φ=0.90、彎矩 φ=1.00），載重為 HL-93 設計卡車加 33% 衝擊，再乘 1.75。變形、斷裂與崩塌是動力學模擬：同一輛卡車不放大，時速 30 公里開過。造價是遊戲用的數字。";
+pub const ABOUT: &str = "2D 桁架橋設計與載重測試。桿件檢查採 AASHTO LRFD：節點剛接，軸力與彎矩合併（拉力 φ=0.95、壓力 φ=0.90、彎矩 φ=1.00），載重為 HL-93 設計卡車加 33% 衝擊，再乘 1.75。變形、斷裂與崩塌是動力學模擬：同一輛卡車不放大，時速 30 公里開過，在橋中央煞一次車，含懸吊的彈跳。造價是遊戲用的數字。";
 pub const SPONSOR: &str = "贊助開發";
 pub const SPONSOR_URL: &str = "https://linzeyan.github.io/zh-tw/support/";
 pub const FONT_CREDIT: &str = "字型：Noto Sans TC、JetBrains Mono（SIL Open Font License）";

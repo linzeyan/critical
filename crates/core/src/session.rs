@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use crate::collapse::TRUCK_SPEED;
 use crate::demolition::{self, Charge, Effect, Goal, Level, Plan, STEP, Spot, Verdict};
 use crate::geom::segment_distance;
 use crate::store::{PUBLIC_URL, Store};
@@ -12,7 +11,6 @@ pub const JOINT_HIT: f32 = 11.0;
 pub const MEMBER_HIT: f32 = 7.0;
 const SPOT_PICK: f32 = 12.0;
 const HISTORY: usize = 200;
-const STRIDE: f64 = TRUCK_SPEED * STEP;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -120,6 +118,12 @@ pub struct Toast {
     pub until: f64,
 }
 
+struct Frame {
+    front: f64,
+    braking: bool,
+    joints: Vec<Point>,
+}
+
 pub struct TestRun {
     pub analysis: Analysis,
     pub design: Design,
@@ -128,7 +132,7 @@ pub struct TestRun {
     pub speed: f64,
     pub sim: Collapse,
     pub collapsing: bool,
-    frames: Vec<Vec<Point>>,
+    frames: Vec<Frame>,
     broke_at: Option<f64>,
     clock: f64,
     pub exaggeration: f32,
@@ -160,26 +164,70 @@ impl TestRun {
         self.broke_at
     }
 
-    pub fn shape(&self) -> Vec<Point> {
+    fn moment(&self) -> (usize, f64) {
         let last = self.frames.len() - 1;
-        let at = (self.front / STRIDE).clamp(0.0, last as f64);
-        let i = at as usize;
-        let (a, b) = (&self.frames[i], &self.frames[(i + 1).min(last)]);
-        let t = at - i as f64;
+        let at = (self.clock / STEP).clamp(0.0, last as f64);
+        let i = (at as usize).min(last.saturating_sub(1));
+        (i, at - i as f64)
+    }
+
+    pub fn shape(&self) -> Vec<Point> {
+        let (i, t) = self.moment();
+        let a = &self.frames[i].joints;
+        let b = &self.frames.get(i + 1).unwrap_or(&self.frames[i]).joints;
         a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect()
     }
 
-    fn drive_to(&mut self, front: f64) {
-        let mut reached = (self.frames.len() - 1) as f64 * STRIDE;
-        while self.broke_at.is_none() && reached < front {
-            self.sim.step(STEP);
-            self.frames.push(self.sim.joints().to_vec());
-            reached = (self.frames.len() - 1) as f64 * STRIDE;
-            if self.sim.first_break().is_some() {
-                self.broke_at = Some(reached);
-            }
+    pub fn braking(&self) -> bool {
+        if self.collapsing {
+            self.sim.braking()
+        } else {
+            self.frames[self.moment().0].braking
         }
-        self.front = self.broke_at.map_or(front, |b| front.min(b));
+    }
+
+    fn reached(&self) -> f64 {
+        self.frames.last().map_or(0.0, |f| f.front)
+    }
+
+    fn simulate(&mut self) -> bool {
+        if self.broke_at.is_some() || self.reached() >= self.end() {
+            return false;
+        }
+        self.sim.step(STEP);
+        let front = self.sim.front().unwrap_or(0.0).min(self.end());
+        self.frames.push(Frame {
+            front,
+            braking: self.sim.braking(),
+            joints: self.sim.joints().to_vec(),
+        });
+        if self.sim.first_break().is_some() {
+            self.broke_at = Some(front);
+        }
+        true
+    }
+
+    fn drive_until(&mut self, clock: f64) {
+        while ((self.frames.len() - 1) as f64) * STEP < clock && self.simulate() {}
+        self.clock = clock.min((self.frames.len() - 1) as f64 * STEP);
+        let (i, t) = self.moment();
+        let a = self.frames[i].front;
+        let b = self.frames.get(i + 1).map_or(a, |f| f.front);
+        self.front = a + (b - a) * t;
+    }
+
+    fn drive_to(&mut self, front: f64) {
+        while self.reached() < front && self.simulate() {}
+        self.front = front.min(self.reached());
+        let i = self.frames.partition_point(|f| f.front < self.front).max(1) - 1;
+        let a = self.frames[i].front;
+        let b = self.frames.get(i + 1).map_or(a, |f| f.front);
+        let part = if b > a {
+            (self.front - a) / (b - a)
+        } else {
+            0.0
+        };
+        self.clock = (i as f64 + part) * STEP;
     }
 }
 
@@ -638,7 +686,11 @@ impl Session {
             1.0
         };
         self.test = Some(TestRun {
-            frames: vec![sim.joints().to_vec()],
+            frames: vec![Frame {
+                front: 0.0,
+                braking: false,
+                joints: sim.joints().to_vec(),
+            }],
             sim,
             collapsing: !analysis.is_stable(),
             broke_at: None,
@@ -699,9 +751,10 @@ impl Session {
         if !t.playing || t.finished {
             return;
         }
-        t.drive_to((t.front + dt * TRUCK_SPEED * t.speed).min(t.end()));
+        t.drive_until(t.clock + dt * t.speed);
         if t.broke_at.is_some_and(|b| t.front >= b) {
             t.collapsing = true;
+            t.clock = 0.0;
             return;
         }
         if t.front >= t.end() {
@@ -1503,6 +1556,37 @@ mod tests {
             title,
             format!("卡車開到 {:.1} m 時，橋垮了", broke.unwrap())
         );
+    }
+
+    #[test]
+    fn the_truck_slows_at_midspan_and_the_slider_still_finds_every_moment() {
+        let mut played = creek();
+        played.load_design(crate::reference::reference(SiteId::Creek));
+        played.start_test();
+        let mut seen = Vec::new();
+        while !played.test.as_ref().unwrap().finished {
+            played.advance(1.0 / 60.0);
+            let t = played.test.as_ref().unwrap();
+            seen.push((t.front, t.braking(), t.shape()));
+        }
+        let brakes = |x: &&(f64, bool, Vec<Point>)| x.1;
+        let first = seen.iter().find(brakes).unwrap().0;
+        let last = seen.iter().rev().find(brakes).unwrap().0;
+        let span = SiteId::Creek.site().span;
+        assert!(first > span / 2.0 && last < span, "{first} to {last} m");
+
+        let mut dragged = creek();
+        dragged.load_design(crate::reference::reference(SiteId::Creek));
+        dragged.start_test();
+        dragged.scrub(f64::MAX);
+        for (front, braking, shape) in seen.iter().step_by(7) {
+            dragged.scrub(*front);
+            let t = dragged.test.as_ref().unwrap();
+            assert_eq!(t.braking(), *braking, "at {front} m");
+            for (a, b) in t.shape().iter().zip(shape) {
+                assert!(a.dist(*b) < 1e-6, "at {front} m");
+            }
+        }
     }
 
     #[test]

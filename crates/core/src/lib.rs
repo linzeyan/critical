@@ -17,6 +17,7 @@ pub mod share;
 pub mod site;
 pub mod store;
 pub mod text;
+pub mod truck;
 pub mod view;
 
 pub use analysis::{Analysis, MemberResult, Stability};

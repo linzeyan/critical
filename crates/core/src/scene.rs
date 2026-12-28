@@ -913,6 +913,22 @@ fn truck(
     }
 }
 
+fn brake_tag(
+    p: &mut Painter,
+    cam: &Camera,
+    joints: &[Point],
+    deck_count: usize,
+    span: f64,
+    front: f64,
+) {
+    let cab = deck_surface(joints, deck_count, span, front - 0.4);
+    let c = cam.to_screen(cab + Point::new(0.0, 3.9)) - px(0.0, 26.0);
+    let size = p.measure("煞車", Font::Bold, 12.0);
+    let r = Bounds::from_center_size(c, size + px(12.0, 6.0));
+    p.rect(r, 3.0, PANEL, stroke(1.5, GRAPHITE), Edge::Inside);
+    p.text_at(r.min + px(6.0, 3.0), "煞車", Font::Bold, 12.0, GRAPHITE);
+}
+
 fn wreck(p: &mut Painter, cam: &Camera, site: &Site, d: &Design, c: &Collapse) {
     let at = c.joints();
     let since = c.time();
@@ -957,6 +973,9 @@ fn test(p: &mut Painter, app: &Session, out: &mut Canvas) {
             truck(p, &cam, at, deck_count, span, t.front);
         }
         wreck(p, &cam, &app.site, d, &t.sim);
+        if t.braking() {
+            brake_tag(p, &cam, at, deck_count, span, t.front);
+        }
         out.animating |= !t.sim.finished();
         return;
     }
@@ -1008,6 +1027,9 @@ fn test(p: &mut Painter, app: &Session, out: &mut Canvas) {
     }
     supports(p, &cam, &app.site);
     joints(p, &cam, &app.site, d, &moved);
+    if t.braking() {
+        brake_tag(p, &cam, &moved, deck_count, span, front);
+    }
     for (c, n) in labels {
         let text = format!("{:+.0}", n);
         let size = p.measure(&text, Font::MonoBold, 11.0);
