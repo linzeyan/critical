@@ -868,6 +868,13 @@ fn deck_surface(joints: &[Point], deck_count: usize, span: f64, x: f64) -> Point
     q + n.scale(SLAB / n.len().max(1e-9))
 }
 
+fn chassis(rear: Point, front: Point) -> (Point, Point) {
+    let rise = ((front.y - rear.y) / TRUCK_LENGTH).clamp(-1.0, 1.0);
+    let along = Point::new((1.0 - rise * rise).sqrt(), rise);
+    let middle = rear.lerp(front, 0.5);
+    (middle - along.scale(TRUCK_LENGTH / 2.0), along)
+}
+
 fn truck(
     p: &mut Painter,
     cam: &Camera,
@@ -880,13 +887,10 @@ fn truck(
     let rear_x = front + AXLES[2].0;
     let rear = deck_surface(joints, deck_count, span, rear_x);
     let fr = deck_surface(joints, deck_count, span, front);
-    let dir = fr - rear;
-    let len = dir.len().max(1e-6);
-    let u = dir.scale(1.0 / len);
+    let (tail, u) = chassis(rear, fr);
     let v = Point::new(-u.y, u.x);
-    let origin = rear + v.scale(wheel);
-    let k = len / TRUCK_LENGTH;
-    let at = |x: f64, y: f64| cam.to_screen(origin + u.scale(x * k) + v.scale(y));
+    let origin = tail + v.scale(wheel);
+    let at = |x: f64, y: f64| cam.to_screen(origin + u.scale(x) + v.scale(y));
 
     let trailer = vec![at(-1.1, 0.55), at(6.2, 0.55), at(6.2, 3.7), at(-1.1, 3.7)];
     p.polygon(trailer, TRAILER, Some(stroke(1.4, GRAPHITE)));
@@ -1302,6 +1306,19 @@ mod tests {
             "the member across the window is gone"
         );
         assert!(shapes.len() < 200, "{} shapes for one member", shapes.len());
+    }
+
+    #[test]
+    fn the_truck_keeps_its_length_when_the_deck_under_it_folds_up() {
+        let level = Point::new(10.0, 0.6);
+        let (tail, along) = chassis(level, level + Point::new(TRUCK_LENGTH, 0.0));
+        assert!(tail.dist(level) < 1e-9 && along.dist(Point::new(1.0, 0.0)) < 1e-9);
+
+        let (rear, front) = (Point::new(18.0, -6.0), Point::new(20.0, -4.5));
+        let (tail, along) = chassis(rear, front);
+        let nose = tail + along.scale(TRUCK_LENGTH);
+        assert!((nose.dist(tail) - TRUCK_LENGTH).abs() < 1e-9);
+        assert!((tail.y - rear.y).abs() < 1e-9 && (nose.y - front.y).abs() < 1e-9);
     }
 
     /// A member past its code capacity is marked while the truck stands where it happens:
