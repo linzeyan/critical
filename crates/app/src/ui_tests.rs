@@ -1202,3 +1202,88 @@ fn regression_fb20261224a_every_save_and_menu_item_is_reachable_with_many_saves(
     h.run();
     assert_eq!(h.state().design, d);
 }
+
+#[test]
+fn regression_fb20261231b_enter_in_the_save_dialog_saves_the_design() {
+    let mut h = open(DESKTOP);
+    h.state_mut().load_design(reference(SiteId::Creek));
+    h.state_mut().dialogs.save_as = Some(String::new());
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(
+        h.state().dialogs.save_as.is_some() && h.state().store.saves.is_empty(),
+        "an empty name saves nothing and keeps the dialog"
+    );
+    h.event(Event::Text("第一座".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(
+        h.state().store.saves.len(),
+        1,
+        "Enter saves, like the button"
+    );
+    assert_eq!(h.state().store.saves[0].name, "第一座");
+    assert!(h.state().dialogs.save_as.is_none(), "and closes the dialog");
+}
+
+#[test]
+#[ignore = "prints docs/scripts/stress/places.json: where the web load test clicks at 1440x900"]
+fn places_for_the_web_load_test() {
+    let mut h = open([1440.0, 900.0]);
+    let limit = critical_core::reference::at_the_limit();
+    let place = |h: &Harness<'static, App>, name: &str, label: &str| {
+        let r = rects_of(h, &[label])[0].1.center();
+        format!("\"{name}\": [{:.0}, {:.0}]", r.x, r.y)
+    };
+    h.state_mut().load_design(limit.clone());
+    for i in 0..1200 {
+        let saved = critical_core::store::SavedDesign {
+            name: format!("第 {i} 座"),
+            site: "twospan".into(),
+            code: String::new(),
+        };
+        h.state_mut().store.saves.push(saved);
+    }
+    h.run();
+    let canvas = h.state().camera.rect;
+    let mut out = vec![
+        format!(
+            "\"canvas\": [{:.0}, {:.0}, {:.0}, {:.0}]",
+            canvas.min.x, canvas.min.y, canvas.max.x, canvas.max.y
+        ),
+        place(&h, "file", "檔案"),
+    ];
+    press(&mut h, "檔案");
+    let first = format!("第 0 座  ·  {}", limit.site.site().name);
+    out.push(place(&h, "save_as", "另存新檔…"));
+    out.push(place(&h, "first_save", &first));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.state_mut().dialogs.save_as = Some("stress".into());
+    h.run();
+    out.push(place(&h, "save_ok", "儲存"));
+    h.state_mut().dialogs.save_as = None;
+    h.state_mut().dialogs.import = Some(String::new());
+    h.run();
+    let ok = rects_of(&h, &["匯入"])[0].1;
+    out.push(format!(
+        "\"import_box\": [{:.0}, {:.0}]",
+        ok.left() + 60.0,
+        ok.top() - 40.0
+    ));
+    h.state_mut().dialogs.import = Some("x".repeat(100_000));
+    h.run();
+    out.push(place(&h, "import_ok", "匯入"));
+    h.state_mut().dialogs.import = None;
+    h.state_mut().start_test();
+    h.step();
+    let slider = rects_of(&h, &["卡車位置"])[0].1;
+    out.push(format!(
+        "\"slider_end\": [{:.0}, {:.0}]",
+        slider.right() - 2.0,
+        slider.center().y
+    ));
+    println!("{{{}}}", out.join(", "));
+}

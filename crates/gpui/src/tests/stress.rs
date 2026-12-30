@@ -373,3 +373,79 @@ fn stress_memory_over_many_runs(cx: &mut TestAppContext) {
         println!("PERF round {round}: rss {:.0} MB", rss_mb());
     }
 }
+
+#[gpui::test]
+#[ignore = "load test"]
+fn stress_history_and_a_short_thick_member(cx: &mut TestAppContext) {
+    use critical_core::{MaterialId, Point, Section, Shape};
+    let tube = |mm| Stock {
+        material: MaterialId::Hsla,
+        section: Section::new(Shape::Tube, mm).unwrap(),
+    };
+    let mut strong = at_the_limit();
+    for m in &mut strong.members {
+        m.stock = tube(300);
+    }
+    let (bridge, cx) = open(cx);
+    setup(&bridge, cx, |s| s.load_design(strong.clone()));
+    for i in 0..250 {
+        setup(&bridge, cx, |s| {
+            s.select_members(0..strong.members.len());
+            s.apply_stock(tube([200, 220, 240][i % 3]));
+        });
+    }
+    for (label, back) in [("undo", true), ("redo", false)] {
+        frames(&format!("1000 times {label}"), 1000, cx, |cx, _| {
+            setup(&bridge, cx, |s| if back { s.undo() } else { s.redo() });
+            true
+        });
+    }
+    setup(&bridge, cx, |s| s.load_design(strong.clone()));
+    for round in 1..=5 {
+        for _ in 0..20 {
+            setup(&bridge, cx, |s| {
+                s.start_test();
+                s.scrub(f64::MAX);
+            });
+            while cx.update(|_, cx| {
+                bridge.update(cx, |b, _| {
+                    b.s.advance(1.0 / 60.0);
+                    b.s.animating()
+                })
+            }) {}
+            frame(cx);
+        }
+        println!(
+            "PERF 20 tests in a row, round {round}: rss {:.0} MB",
+            rss_mb()
+        );
+    }
+    let site = strong.site.site();
+    strong.remove_member(strong.members.len() - 1).unwrap();
+    let root = strong.joints.len() - 1;
+    let p = strong.joints[root];
+    let tip = strong.add_joint(&site, Point::new(p.x, p.y + 0.5)).unwrap();
+    strong.add_member(root, tip, tube(500)).unwrap();
+    setup(&bridge, cx, |s| {
+        s.load_design(strong);
+        s.start_test();
+    });
+    let mut steps = Vec::new();
+    frames(
+        "strong limit design with a 0.5 m stub, test",
+        10,
+        cx,
+        |cx, _| {
+            cx.update(|_, cx| {
+                bridge.update(cx, |b, _| {
+                    steps.push(timed(|| b.s.advance(1.0 / 60.0)).1);
+                    b.s.animating()
+                })
+            })
+        },
+    );
+    report(
+        "strong limit design with a 0.5 m stub, test, simulation step",
+        &steps,
+    );
+}

@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use critical_core::demolition::{self, Charge, Level, Plan, STACK_MAX, Spot, Stack};
 use critical_core::design::{MAX_JOINTS, MAX_MEMBERS};
 use critical_core::reference::{at_the_limit, reference};
-use critical_core::session::Session;
+use critical_core::session::{Session, Target};
 use critical_core::store::Store;
-use critical_core::{Analysis, Collapse, Cost, Design, SiteId, Stock, share};
+use critical_core::{Analysis, Collapse, Cost, Design, Point, SiteId, Stock, share};
 
 fn rss_mb() -> f64 {
     let out = std::process::Command::new("ps")
@@ -352,4 +352,200 @@ fn a_truck_crossing_played_and_jumped_to_the_end() {
         Times(jumps).report(&format!("{label}: frames of three jumps to the end"));
         println!("{label}: rss {:.0} MB", rss_mb());
     }
+}
+
+fn with_stub(mut d: Design, length: f64, size: u16) -> Design {
+    use critical_core::{MaterialId, Section, Shape};
+    if d.members.len() == MAX_MEMBERS {
+        d.remove_member(MAX_MEMBERS - 1).unwrap();
+    }
+    let root = d.joints.len() - 1;
+    let p = d.joints[root];
+    let tip = d
+        .add_joint(&d.site.site(), Point::new(p.x, p.y + length))
+        .unwrap();
+    let stock = Stock {
+        material: MaterialId::Hsla,
+        section: Section::new(Shape::Tube, size).unwrap(),
+    };
+    d.add_member(root, tip, stock).unwrap();
+    d
+}
+
+#[test]
+#[ignore = "load test"]
+fn a_short_thick_member_slows_the_play_not_the_frame() {
+    for (label, d) in [
+        (
+            "creek, 1 m stub",
+            with_stub(reference(SiteId::Creek), 1.0, 300),
+        ),
+        (
+            "creek, 0.5 m thin stub",
+            with_stub(reference(SiteId::Creek), 0.5, 100),
+        ),
+        (
+            "creek, 0.5 m stub",
+            with_stub(reference(SiteId::Creek), 0.5, 500),
+        ),
+        (
+            "strong limit design, 0.5 m stub",
+            with_stub(strong(), 0.5, 500),
+        ),
+    ] {
+        let mut s = Session::with_store(Store::default(), d.site);
+        s.load_design(d);
+        let mut start = Vec::new();
+        timed(&mut start, || s.start_test());
+        Times(start).report(&format!("{label}: start the test"));
+        let mut played = Vec::new();
+        for _ in 0..10 {
+            timed(&mut played, || s.advance(1.0 / 60.0));
+        }
+        Times(played).report(&format!("{label}: first frames of the play"));
+        let mut jump = Vec::new();
+        timed(&mut jump, || s.scrub(f64::MAX));
+        Times(jump).report(&format!("{label}: slider to the end"));
+        s.start_demolish(Target::Sandbox);
+        s.demolition.as_mut().unwrap().plan =
+            Plan::from([(Spot::Joint(0), Stack::of(Charge::Small, 1))]);
+        s.detonate();
+        let mut blast = Vec::new();
+        for _ in 0..10 {
+            timed(&mut blast, || s.advance(1.0 / 60.0));
+        }
+        Times(blast).report(&format!("{label}: first frames of the blast"));
+    }
+}
+
+#[test]
+#[ignore = "load test"]
+fn the_longest_run_over_the_longest_spans() {
+    let mut longest: Option<(usize, String, Vec<Duration>)> = None;
+    for id in [SiteId::TwoSpan, SiteId::Stayed] {
+        let base = if id == SiteId::TwoSpan {
+            strong()
+        } else {
+            reference(id)
+        };
+        for m in (0..base.members.len()).step_by(6) {
+            let mut d = base.clone();
+            d.members[m].stock = Stock::DEFAULT;
+            let mut s = Session::with_store(Store::default(), id);
+            s.load_design(d);
+            s.start_test();
+            let mut t = Vec::new();
+            while !s.test.as_ref().unwrap().finished {
+                timed(&mut t, || s.advance(1.0 / 60.0));
+            }
+            if longest.as_ref().is_none_or(|l| t.len() > l.0) {
+                let broke = s.test.as_ref().unwrap().broke_at();
+                longest = Some((t.len(), format!("{id:?} member {m}, broke at {broke:?}"), t));
+            }
+        }
+    }
+    let (_, which, t) = longest.unwrap();
+    println!("the longest run: {which}, rss {:.0} MB", rss_mb());
+    Times(t).report("longest run: frames of 1/60 s");
+}
+
+#[test]
+#[ignore = "load test"]
+fn a_hundred_tests_in_a_row_and_a_thousand_undos() {
+    let d = strong();
+    let mut s = Session::with_store(Store::default(), d.site);
+    s.load_design(d);
+    for round in 1..=100 {
+        s.start_test();
+        s.scrub(f64::MAX);
+        while s.animating() {
+            s.advance(1.0 / 60.0);
+        }
+        assert!(crossed(&s));
+        if round % 20 == 0 {
+            println!("tests in a row, {round}: rss {:.0} MB", rss_mb());
+        }
+    }
+    s.leave_test();
+    let sizes = [200, 220, 240];
+    let mut edits = Vec::new();
+    for i in 0..1000 {
+        s.select_members(0..MAX_MEMBERS);
+        let mut stock = s.design.members[0].stock;
+        stock.section.size_mm = sizes[i % 3];
+        timed(&mut edits, || s.apply_stock(stock));
+    }
+    Times(edits).report("1000 edits of every member");
+    for (label, back) in [("undo", true), ("redo", false)] {
+        let mut t = Vec::new();
+        for _ in 0..1000 {
+            timed(&mut t, || if back { s.undo() } else { s.redo() });
+        }
+        Times(t).report(&format!("1000 times {label}"));
+    }
+    println!("after the history: rss {:.0} MB", rss_mb());
+}
+
+#[test]
+#[ignore = "load test"]
+fn damaged_and_huge_design_files() {
+    let good = share::encode(&at_the_limit());
+    let json = share::to_json(&at_the_limit());
+    let mut seed = 7u64;
+    let mut random = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize
+    };
+    let mut damaged = Vec::new();
+    let mut opened = 0;
+    for text in [&good, &json] {
+        for i in 0..5000 {
+            let mut bytes = text.clone().into_bytes();
+            if i % 3 == 0 {
+                bytes.truncate(random() % bytes.len());
+            } else {
+                for _ in 0..1 + i % 4 {
+                    let at = random() % bytes.len();
+                    bytes[at] = b' ' + (random() % 95) as u8;
+                }
+            }
+            let text = String::from_utf8(bytes).unwrap();
+            let design = timed(&mut damaged, || share::decode(&text));
+            if let Ok(d) = design {
+                opened += 1;
+                let site = d.site.site();
+                Analysis::run(&d, &site);
+                let mut c = Collapse::crossing(&d, &site);
+                if opened % 50 == 0 {
+                    c.step(1.0 / 60.0);
+                }
+            }
+        }
+    }
+    println!("{opened} of 10000 damaged files still open");
+    Times(damaged).report("damaged file: decode");
+    let many = |n: usize, item: &str| vec![item; n].join(",");
+    let nested = "[".repeat(1_000_000);
+    let joints = many(2_000_000, "[8.5,3.5]");
+    let members = many(2_000_000, "[0,1,0,0,100]");
+    let file =
+        |j: &str, m: &str| format!(r#"{{"v":1,"site":"creek","joints":[{j}],"members":[{m}]}}"#);
+    for (label, text) in [
+        ("20 MB of joints", file(&joints, "")),
+        ("28 MB of members", file("", &members)),
+        ("a million nested brackets", file(&nested, "")),
+        ("20 MB of base64", "A".repeat(20_000_000)),
+        (
+            "20 MB of one unknown field",
+            format!(r#"{{"x":"{}"}}"#, "y".repeat(20_000_000)),
+        ),
+    ] {
+        let mut t = Vec::new();
+        let result = timed(&mut t, || share::decode(&text));
+        assert!(result.is_err(), "{label}");
+        Times(t).report(&format!("huge file, {label}: decode"));
+    }
+    println!("after the huge files: rss {:.0} MB", rss_mb());
 }

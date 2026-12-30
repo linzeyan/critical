@@ -255,6 +255,20 @@ mod tests {
             };
         }
         println!("strong {}", crate::share::link_fragment(&strong));
+        strong.remove_member(strong.members.len() - 1).unwrap();
+        for (name, mut d) in [("stub", reference(SiteId::Creek)), ("stubbig", strong)] {
+            let root = d.joints.len() - 1;
+            let p = d.joints[root];
+            let tip = d
+                .add_joint(&d.site.site(), Point::new(p.x, p.y + 0.5))
+                .unwrap();
+            let stock = Stock {
+                material: MaterialId::Hsla,
+                section: Section::new(Shape::Tube, 500).unwrap(),
+            };
+            d.add_member(root, tip, stock).unwrap();
+            println!("{name} {}", crate::share::link_fragment(&d));
+        }
         let mut unstable = warren(&site, 4.0, Stock::DEFAULT);
         let diagonal = unstable.find_member(3, 9).unwrap();
         unstable.remove_member(diagonal).unwrap();

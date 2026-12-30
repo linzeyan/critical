@@ -11,6 +11,7 @@ pub const JOINT_HIT: f32 = 11.0;
 pub const MEMBER_HIT: f32 = 7.0;
 const SPOT_PICK: f32 = 12.0;
 const HISTORY: usize = 200;
+const FRAME_WORK: f64 = 250_000.0;
 const JUMP_WORK: f64 = 90_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,11 +197,13 @@ impl TestRun {
         self.frames.last().map_or(0.0, |f| f.front)
     }
 
-    fn simulate(&mut self) -> bool {
-        if self.broke_at.is_some() || self.reached() >= self.end() {
+    fn simulate(&mut self, work: &mut f64) -> bool {
+        if self.broke_at.is_some()
+            || self.reached() >= self.end()
+            || !self.sim.step_within(STEP, work)
+        {
             return false;
         }
-        self.sim.step(STEP);
         let front = self.sim.front().unwrap_or(0.0).min(self.end());
         self.frames.push(Frame {
             front,
@@ -214,7 +217,8 @@ impl TestRun {
     }
 
     fn drive_until(&mut self, clock: f64) {
-        while ((self.frames.len() - 1) as f64) * STEP < clock && self.simulate() {}
+        let mut left = FRAME_WORK;
+        while ((self.frames.len() - 1) as f64) * STEP < clock && self.simulate(&mut left) {}
         self.clock = clock.min((self.frames.len() - 1) as f64 * STEP);
         let (i, t) = self.moment();
         let a = self.frames[i].front;
@@ -223,10 +227,8 @@ impl TestRun {
     }
 
     fn drive_to(&mut self, front: f64) {
-        let mut left = JUMP_WORK;
-        while self.reached() < front && left > 0.0 && self.simulate() {
-            left -= self.sim.work(STEP);
-        }
+        let mut left = FRAME_WORK;
+        while self.reached() < front && left > FRAME_WORK - JUMP_WORK && self.simulate(&mut left) {}
         self.aim = (self.broke_at.is_none() && self.reached() < front).then_some(front);
         self.front = front.min(self.reached());
         let i = self.frames.partition_point(|f| f.front < self.front).max(1) - 1;
@@ -238,6 +240,17 @@ impl TestRun {
             0.0
         };
         self.clock = (i as f64 + part) * STEP;
+    }
+}
+
+fn play(sim: &mut Collapse, clock: &mut f64) {
+    let mut left = FRAME_WORK;
+    while *clock >= STEP && !sim.finished() {
+        if !sim.step_within(STEP, &mut left) {
+            *clock = STEP;
+            return;
+        }
+        *clock -= STEP;
     }
 }
 
@@ -748,10 +761,7 @@ impl Session {
         let Some(t) = &mut self.test else { return };
         if t.collapsing {
             t.clock += dt * t.speed.min(1.0);
-            while t.clock >= STEP && !t.sim.finished() {
-                t.sim.step(STEP);
-                t.clock -= STEP;
-            }
+            play(&mut t.sim, &mut t.clock);
             t.front = t.sim.front().unwrap_or(0.0);
             if t.sim.finished() {
                 t.finished = true;
@@ -1350,10 +1360,7 @@ impl Session {
             return;
         }
         b.clock += dt;
-        while b.clock >= STEP && !b.collapse.finished() {
-            b.collapse.step(STEP);
-            b.clock -= STEP;
-        }
+        play(&mut b.collapse, &mut b.clock);
         if !b.collapse.finished() {
             return;
         }
@@ -1621,9 +1628,11 @@ mod tests {
         }
         s.load_design(d);
         s.start_test();
+        let members = s.design.members.len() as f64;
         let slice = |s: &Session| {
             let t = s.test.as_ref().unwrap();
-            (t.frames.len(), JUMP_WORK / t.sim.work(STEP) + 1.0)
+            let step = members * STEP / t.sim.substep_time();
+            (t.frames.len(), JUMP_WORK / step + 1.0)
         };
         let mut seen = slice(&s).0;
         s.scrub(f64::MAX);
@@ -1639,6 +1648,108 @@ mod tests {
         s.scrub(back);
         let t = s.test.as_ref().unwrap();
         assert_eq!((t.front, t.aim(), s.animating()), (back, back, false));
+    }
+
+    fn with_a_thick_stub(id: SiteId, length: f64) -> Design {
+        let site = id.site();
+        let mut d = crate::reference::reference(id);
+        let root = d.joints.len() - 1;
+        let p = d.joints[root];
+        let tip = d.add_joint(&site, Point::new(p.x, p.y + length)).unwrap();
+        let stock = Stock {
+            material: crate::MaterialId::Hsla,
+            section: crate::Section::new(crate::Shape::Tube, 500).unwrap(),
+        };
+        d.add_member(root, tip, stock).unwrap();
+        d
+    }
+
+    fn spent(before: f64, sim: &Collapse, members: usize) -> f64 {
+        members as f64 * (sim.time() - before) / sim.substep_time()
+    }
+
+    #[test]
+    fn regression_fb20261231a_a_short_thick_member_never_holds_a_frame_for_a_whole_step() {
+        let mut s = creek();
+        s.load_design(with_a_thick_stub(SiteId::Creek, 0.5));
+        let members = s.design.members.len();
+        let most = FRAME_WORK + 2.0 * members as f64;
+        s.start_test();
+        assert!(members as f64 * STEP / s.test.as_ref().unwrap().sim.substep_time() > 10.0 * most);
+        for jump in [false, true] {
+            for _ in 0..3 {
+                let before = s.test.as_ref().unwrap().sim.time();
+                if jump {
+                    s.scrub(f64::MAX);
+                } else {
+                    s.advance(0.05);
+                }
+                let work = spent(before, &s.test.as_ref().unwrap().sim, members);
+                assert!(work > 0.0 && work <= most, "{work}");
+            }
+        }
+        s.start_demolish(Target::Sandbox);
+        s.demolition.as_mut().unwrap().plan = Plan::from([(
+            Spot::Joint(0),
+            crate::demolition::Stack::of(Charge::Small, 1),
+        )]);
+        s.detonate();
+        for _ in 0..3 {
+            let sim = |s: &Session| {
+                let blast = s.demolition.as_ref().unwrap().blast.as_ref().unwrap();
+                (blast.collapse.time(), blast.collapse.substep_time())
+            };
+            let before = sim(&s).0;
+            s.advance(0.05);
+            let (now, h) = sim(&s);
+            let work = members as f64 * (now - before) / h;
+            assert!(work > 0.0 && work <= most, "{work}");
+        }
+    }
+
+    #[test]
+    fn the_biggest_designs_play_in_time_even_at_twenty_frames_a_second() {
+        let weak = crate::reference::at_the_limit();
+        let mut strong = weak.clone();
+        for m in &mut strong.members {
+            m.stock.section = crate::Section::new(crate::Shape::Tube, 300).unwrap();
+        }
+        for d in [weak, strong] {
+            let mut s = Session::with_store(Store::default(), SiteId::TwoSpan);
+            s.load_design(d);
+            s.start_test();
+            s.test.as_mut().unwrap().speed = 2.0;
+            let mut clock = 0.0;
+            for _ in 0..20 {
+                s.advance(0.05);
+                let t = s.test.as_ref().unwrap();
+                if t.collapsing {
+                    assert!(t.clock < STEP, "the fall is behind: {}", t.clock);
+                } else {
+                    clock += 0.1;
+                    assert!((t.clock - clock).abs() < 1e-9, "{} of {clock} s", t.clock);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_spread_over_frames_gives_the_same_crossing_to_the_last_bit() {
+        let site = SiteId::Creek.site();
+        let d = with_a_thick_stub(SiteId::Creek, 1.0);
+        let mut whole = Collapse::crossing(&d, &site);
+        let mut parts = whole.clone();
+        let mut pauses = 0;
+        for _ in 0..60 {
+            whole.step(STEP);
+            while !parts.step_within(STEP, &mut 5_000.0) {
+                pauses += 1;
+            }
+            assert_eq!(whole.time(), parts.time());
+            assert_eq!(whole.joints(), parts.joints());
+            assert_eq!(whole.peak_ratio(), parts.peak_ratio());
+        }
+        assert!(pauses > 60);
     }
 
     #[test]

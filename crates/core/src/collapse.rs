@@ -65,6 +65,7 @@ pub struct Collapse {
     time: f64,
     kicked: bool,
     pending: f64,
+    midway: bool,
     calm: f64,
     truck: Option<Truck>,
     rolled: f64,
@@ -181,6 +182,7 @@ impl Collapse {
             time: 0.0,
             kicked: false,
             pending: 0.0,
+            midway: false,
             calm: 0.0,
             truck,
             rolled: 0.0,
@@ -228,8 +230,9 @@ impl Collapse {
         (0.9 * 2.0 / omega * ((1.0 + xi * xi).sqrt() - xi)).min(cap)
     }
 
-    pub(crate) fn work(&self, dt: f64) -> f64 {
-        self.elements.len() as f64 * dt / self.h
+    #[cfg(test)]
+    pub(crate) fn substep_time(&self) -> f64 {
+        self.h
     }
 
     pub fn joints(&self) -> &[Point] {
@@ -290,15 +293,27 @@ impl Collapse {
     }
 
     pub fn step(&mut self, dt: f64) {
+        self.step_within(dt, &mut { f64::INFINITY });
+    }
+
+    pub(crate) fn step_within(&mut self, dt: f64, work: &mut f64) -> bool {
         if self.finished() {
-            return;
+            return true;
         }
         let dt = dt.clamp(0.0, 1.0 / 20.0);
-        self.pending += dt;
+        if !self.midway {
+            self.pending += dt;
+            self.midway = true;
+        }
         while self.pending >= self.h {
+            if *work <= 0.0 {
+                return false;
+            }
+            *work -= self.elements.len() as f64;
             self.pending -= self.h;
             self.substep();
         }
+        self.midway = false;
         self.steer();
         let fastest = self
             .vel
@@ -325,6 +340,7 @@ impl Collapse {
                 Outcome::Survived
             });
         }
+        true
     }
 
     fn steer(&mut self) {

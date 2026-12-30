@@ -1122,8 +1122,8 @@ fn dialogs(app: &mut Session, ctx: &egui::Context) {
                     .hint_text("例如：第一座 Warren")
                     .desired_width(f32::INFINITY),
             );
-            edit.request_focus();
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            edit.request_focus();
             if let Some(err) = &app.dialogs.save_error {
                 ui.label(RichText::new(format!("✕ {err}")).color(COMPRESSION));
             }
