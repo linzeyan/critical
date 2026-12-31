@@ -11,6 +11,8 @@ mod theme;
 mod ui_tests;
 
 use app::App;
+#[cfg(not(target_arch = "wasm32"))]
+use critical_core::store::{kept_message, persistence_path, set_aside_damaged};
 
 #[cfg(not(target_arch = "wasm32"))]
 const MIN_SIZE: [f32; 2] = [980.0, 620.0];
@@ -27,6 +29,9 @@ fn icon() -> egui::IconData {
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let shared = std::env::args().nth(1);
+    let path = persistence_path();
+    let kept = path.as_deref().and_then(set_aside_damaged);
+    let kept = kept.as_deref().map(kept_message);
     eframe::run_native(
         "critical",
         eframe::NativeOptions {
@@ -36,10 +41,10 @@ fn main() -> eframe::Result<()> {
                 .with_icon(icon())
                 .with_inner_size([1360.0, 840.0])
                 .with_min_inner_size(MIN_SIZE),
-            persistence_path: critical_core::store::persistence_path(),
+            persistence_path: path,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(cc, shared)))),
+        Box::new(|cc| Ok(Box::new(App::new(cc, shared, kept)))),
     )
 }
 
@@ -71,7 +76,7 @@ fn main() {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|cc| Ok(Box::new(App::new(cc, shared)))),
+                Box::new(|cc| Ok(Box::new(App::new(cc, shared, None)))),
             )
             .await;
         if let Err(e) = result {

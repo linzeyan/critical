@@ -13,6 +13,7 @@ const SPOT_PICK: f32 = 12.0;
 const HISTORY: usize = 200;
 const FRAME_WORK: f64 = 250_000.0;
 const JUMP_WORK: f64 = 90_000.0;
+const NOTICE: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -579,6 +580,23 @@ impl Session {
                 self.dialogs.import_error = Some(e.message());
                 false
             }
+        }
+    }
+
+    pub fn greet(&mut self, kept: Option<String>, shared: Option<&str>) {
+        let mut said: Vec<String> = kept.into_iter().collect();
+        if let Some(code) = shared
+            && !self.import(code)
+            && let Some(why) = self.dialogs.import_error.take()
+        {
+            said.push(format!("分享連結打不開：\n{why}"));
+        }
+        if !said.is_empty() {
+            self.toast = Some(Toast {
+                text: said.join("\n"),
+                kind: ToastKind::Warn,
+                until: self.now + NOTICE,
+            });
         }
     }
 
@@ -1675,6 +1693,7 @@ mod tests {
         let members = s.design.members.len();
         let most = FRAME_WORK + 2.0 * members as f64;
         s.start_test();
+        s.test.as_mut().unwrap().sim.shorten_substeps(200.0);
         assert!(members as f64 * STEP / s.test.as_ref().unwrap().sim.substep_time() > 10.0 * most);
         for jump in [false, true] {
             for _ in 0..3 {
@@ -1694,6 +1713,8 @@ mod tests {
             crate::demolition::Stack::of(Charge::Small, 1),
         )]);
         s.detonate();
+        let blast = s.demolition.as_mut().unwrap().blast.as_mut().unwrap();
+        blast.collapse.shorten_substeps(200.0);
         for _ in 0..3 {
             let sim = |s: &Session| {
                 let blast = s.demolition.as_ref().unwrap().blast.as_ref().unwrap();
@@ -1704,6 +1725,28 @@ mod tests {
             let (now, h) = sim(&s);
             let work = members as f64 * (now - before) / h;
             assert!(work > 0.0 && work <= most, "{work}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_thickest_member_still_plays_in_time_on_the_biggest_design() {
+        assert!(
+            STEP / crate::collapse::LEAST_STEP * crate::design::MAX_MEMBERS as f64
+                <= FRAME_WORK * (1.0 + 1e-9)
+        );
+        for id in SiteId::ALL {
+            for shape in crate::Shape::ALL {
+                for mm in crate::SIZES_MM {
+                    let mut d = with_a_thick_stub(id, crate::design::MIN_MEMBER_LENGTH);
+                    d.members.last_mut().unwrap().stock.section =
+                        crate::Section::new(shape, mm).unwrap();
+                    let h = Collapse::crossing(&d, &id.site()).substep_time();
+                    assert!(
+                        h > 0.999 * crate::collapse::LEAST_STEP,
+                        "{id:?} {shape:?} {mm}: {h:e} s"
+                    );
+                }
+            }
         }
     }
 

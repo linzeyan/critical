@@ -1292,6 +1292,56 @@ fn edits_are_written_to_the_save_file_after_two_seconds_and_on_quit(cx: &mut Tes
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// The save file goes unread when it is cut short or written by hand. The next
+/// autosave used to replace it with an empty one, and nothing said so.
+#[gpui::test]
+fn regression_fb20261231c_a_save_that_cannot_be_read_is_kept_and_the_player_is_told(
+    cx: &mut TestAppContext,
+) {
+    let path = temp_save("damaged");
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let damaged = "{\"critical\": \"{\\\"drafts\\\":";
+    std::fs::write(&path, damaged).unwrap();
+    let s = crate::start(Some(&path), None);
+    let (bridge, cx) = open_with(cx, s, Some(path.clone()));
+    state(&bridge, cx, |s| {
+        let said = s.toast.as_ref().map_or("", |t| &t.text);
+        assert!(said.contains("以前的存檔打不開"), "{said}");
+        assert!(said.contains("app.ron.damaged-"), "{said}");
+    });
+    cx.update(|_, cx| bridge.update(cx, |b, _| b.save()));
+    let kept: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|p| *p != path)
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), damaged);
+
+    let again = crate::start(Some(&path), None);
+    assert!(again.toast.is_none(), "it is said once");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Half a link used to open the usual window without a word, as if it had been
+/// an empty design.
+#[gpui::test]
+fn regression_fb20261231d_a_link_that_does_not_open_says_so(cx: &mut TestAppContext) {
+    let link =
+        critical_core::share::link_fragment(&warren(&SiteId::Valley.site(), 4.0, Stock::DEFAULT));
+    let s = crate::start(None, Some(&link[..link.len() / 2]));
+    let (bridge, cx) = open_with(cx, s, None);
+    state(&bridge, cx, |s| {
+        let said = s.toast.as_ref().map_or("", |t| &t.text);
+        assert!(said.contains("分享連結打不開"), "{said}");
+        assert_eq!(s.site.id, SiteId::Creek);
+    });
+    let s = crate::start(None, Some(&link));
+    assert_eq!(s.site.id, SiteId::Valley);
+}
+
 /// A shared link given on the command line opens straight onto that design:
 /// the site is the link's, the view is fitted to it, and its members can be
 /// picked on the canvas, not merely present in memory.

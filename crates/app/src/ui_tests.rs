@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use critical_core::reference::{reference, warren};
 use critical_core::{
@@ -24,7 +24,7 @@ fn open(size: [f32; 2]) -> Harness<'static, App> {
     let mut h = Harness::builder()
         .with_size(size)
         .with_max_steps(100)
-        .build_eframe(|cc| App::new(cc, None));
+        .build_eframe(|cc| App::new(cc, None, None));
     h.run();
     h
 }
@@ -594,31 +594,115 @@ fn charges_placed_on_the_creek_level_bring_it_down_and_the_fewest_points_are_sav
     );
 }
 
-struct Saved(String);
+#[derive(Clone)]
+struct Saved(BTreeMap<String, String>);
+
+impl Saved {
+    fn with(text: &str) -> Saved {
+        Saved(BTreeMap::from([(STORAGE_KEY.into(), text.into())]))
+    }
+}
 
 impl eframe::Storage for Saved {
     fn get_string(&self, key: &str) -> Option<String> {
-        (key == STORAGE_KEY).then(|| self.0.clone())
+        self.0.get(key).cloned()
     }
-    fn set_string(&mut self, _: &str, _: String) {}
-    fn remove_string(&mut self, _: &str) {}
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.into(), value);
+    }
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
     fn flush(&mut self) {}
 }
 
-#[test]
-fn a_window_from_an_earlier_run_is_left_at_the_size_it_was_saved() {
-    let saved: &'static Saved = Box::leak(Box::new(Saved(
-        serde_json::to_string(&Store::default()).unwrap(),
-    )));
+fn open_saved(saved: &Saved, shared: Option<&str>) -> Harness<'static, App> {
+    let saved: &'static Saved = Box::leak(Box::new(saved.clone()));
     let mut h = Harness::builder()
         .with_size(DESKTOP)
         .with_max_steps(100)
         .build_eframe(|cc| {
             cc.storage = Some(saved);
-            App::new(cc, None)
+            App::new(cc, shared.map(str::to_string), None)
         });
+    h.step();
+    h
+}
+
+fn says(h: &Harness<'static, App>, text: &str) -> bool {
+    let app = h.state();
+    app.toast
+        .as_ref()
+        .is_some_and(|t| t.text.contains(text) && t.until > app.now)
+}
+
+#[test]
+fn a_window_from_an_earlier_run_is_left_at_the_size_it_was_saved() {
+    let saved = Saved::with(&serde_json::to_string(&Store::default()).unwrap());
+    let mut h = open_saved(&saved, None);
     h.run();
     assert!(!window(&mut h, OUTER, LAPTOP));
+}
+
+#[test]
+fn regression_fb20261231c_a_save_that_cannot_be_read_is_kept_and_the_player_is_told() {
+    let mut store = Store::default();
+    store.record(SiteId::Creek, 3, 90_000.0);
+    let good = serde_json::to_string(&store).unwrap();
+    let damaged = &good[..good.len() - 1];
+    let mut saved = Saved::with(damaged);
+    for _ in 0..2 {
+        let h = open_saved(&saved, None);
+        assert!(says(&h, "以前的存檔打不開"));
+        assert_eq!(saved.0.len(), 1, "opening alone makes no copies");
+    }
+    let mut h = open_saved(&saved, None);
+    for _ in 0..3 {
+        eframe::App::save(h.state_mut(), &mut saved);
+    }
+    let kept: Vec<&String> = saved.0.keys().filter(|k| *k != STORAGE_KEY).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].starts_with("critical.damaged-"), "{}", kept[0]);
+    assert_eq!(saved.0[kept[0]], damaged);
+    assert_eq!(
+        Store::parse(&saved.0[STORAGE_KEY]).map(|s| s.stars(SiteId::Creek)),
+        Some(0)
+    );
+
+    let mut h = open_saved(&saved, None);
+    assert!(h.state().toast.is_none(), "it is said once");
+    eframe::App::save(h.state_mut(), &mut saved);
+    assert_eq!(saved.0.len(), 2);
+
+    let mut saved = Saved::with(&good);
+    let mut h = open_saved(&saved, None);
+    assert!(h.state().toast.is_none());
+    eframe::App::save(h.state_mut(), &mut saved);
+    assert_eq!(saved.0.len(), 1);
+    assert_eq!(h.state().stars_now(), 0);
+    assert_eq!(h.state().store.stars(SiteId::Creek), 3);
+}
+
+#[test]
+fn regression_fb20261231d_a_link_that_does_not_open_says_so() {
+    let good = critical_core::share::link_fragment(&reference(SiteId::Valley));
+    let saved = Saved(BTreeMap::new());
+    for bad in [&good[..good.len() / 2], "#d="] {
+        let mut h = open_saved(&saved, Some(bad));
+        assert!(says(&h, "分享連結打不開"), "{bad}");
+        assert_eq!(h.state().site.id, SiteId::Creek);
+        assert!(h.state().dialogs.import_error.is_none());
+        while h.state().now < 5.0 {
+            h.step();
+        }
+        assert!(says(&h, "分享連結打不開"), "there is time to read it");
+    }
+    let h = open_saved(&saved, Some(&good));
+    assert!(says(&h, "已載入分享的設計"));
+    assert_eq!(h.state().site.id, SiteId::Valley);
+
+    let h = open_saved(&Saved::with("{"), Some("#d=half"));
+    assert!(says(&h, "以前的存檔打不開") && says(&h, "分享連結打不開"));
 }
 
 fn canvas_width(h: &Harness<'static, App>) -> f32 {

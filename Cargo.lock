@@ -1442,6 +1442,7 @@ name = "critical-core"
 version = "0.5.1"
 dependencies = [
  "miniz_oxide 0.8.9",
+ "ron",
  "serde",
  "serde_json",
 ]

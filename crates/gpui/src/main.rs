@@ -10,10 +10,11 @@ mod persist;
 mod theme;
 mod ui;
 
+use std::path::Path;
 use std::rc::Rc;
 
 use critical_core::session::Session;
-use critical_core::store::persistence_path;
+use critical_core::store::{kept_message, persistence_path, set_aside_damaged};
 use gpui::{App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
 
 fn platform() -> Rc<dyn gpui::Platform> {
@@ -27,6 +28,13 @@ fn platform() -> Rc<dyn gpui::Platform> {
     );
 }
 
+fn start(path: Option<&Path>, shared: Option<&str>) -> Session {
+    let kept = path.and_then(set_aside_damaged);
+    let mut s = Session::new(path.map(persist::load).unwrap_or_default());
+    s.greet(kept.as_deref().map(kept_message), shared);
+    s
+}
+
 fn open(cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1360.), px(840.)), cx);
     let options = WindowOptions {
@@ -36,11 +44,7 @@ fn open(cx: &mut App) {
         ..Default::default()
     };
     let path = persistence_path();
-    let store = path.as_deref().map(persist::load).unwrap_or_default();
-    let mut session = Session::new(store);
-    if let Some(shared) = std::env::args().nth(1) {
-        session.import(&shared);
-    }
+    let session = start(path.as_deref(), std::env::args().nth(1).as_deref());
     cx.open_window(options, |window, cx| {
         window.set_window_title("臨界 Critical");
         let view = cx.new(|cx| bridge::Bridge::new(session, path, window, cx));

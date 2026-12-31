@@ -11,6 +11,7 @@ pub const FRICTION: f64 = 0.45;
 const SETTLED: f64 = 0.05;
 const MOVED: f64 = 0.3;
 const FELL: f64 = 1.0;
+pub(crate) const LEAST_STEP: f64 = 1.0 / 50_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
@@ -60,6 +61,7 @@ pub struct Collapse {
     start: Vec<Point>,
     seat: f64,
     beta: f64,
+    damping_share: Vec<f64>,
     h: f64,
     broken: Vec<Option<f64>>,
     time: f64,
@@ -177,6 +179,7 @@ impl Collapse {
             origin: design.joints.clone(),
             seat: seat_length(site.span),
             beta,
+            damping_share: vec![1.0; design.members.len()],
             h: 0.0,
             broken,
             time: 0.0,
@@ -190,6 +193,9 @@ impl Collapse {
             done: None,
         };
         c.h = c.stable_step();
+        if c.h < LEAST_STEP {
+            c.h = c.ease_short_members();
+        }
         c
     }
 
@@ -230,9 +236,41 @@ impl Collapse {
         (0.9 * 2.0 / omega * ((1.0 + xi * xi).sqrt() - xi)).min(cap)
     }
 
+    fn ease_short_members(&mut self) -> f64 {
+        let least = LEAST_STEP / 0.9;
+        let mut longest = f64::INFINITY;
+        for i in 0..self.elements.len() {
+            let Some(e) = &self.elements[i] else { continue };
+            let half = self.lumped[i] / GRAVITY;
+            let room = |spin: f64| {
+                let along = (e.k[0][0] + e.k[3][3]) / half;
+                let across = (e.k[1][1] + e.k[4][4]) / half + (e.k[2][2] + e.k[5][5]) / spin;
+                4.0 / along.max(across)
+            };
+            let step = |beta: f64, room: f64| (beta * beta + room).sqrt() - beta;
+            let spin = half * e.l * e.l / 39.0;
+            let mut free = room(spin);
+            if step(self.beta, free) < least {
+                let raised = half * e.l * e.l / 12.0;
+                self.inertia[e.a] += raised - spin;
+                self.inertia[e.b] += raised - spin;
+                free = room(raised);
+                let beta = (free - least * least) / (2.0 * least);
+                self.damping_share[i] = (beta / self.beta).clamp(0.0, 1.0);
+            }
+            longest = longest.min(step(self.beta * self.damping_share[i], free));
+        }
+        (0.9 * longest).min(1.0 / 240.0)
+    }
+
     #[cfg(test)]
     pub(crate) fn substep_time(&self) -> f64 {
         self.h
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shorten_substeps(&mut self, by: f64) {
+        self.h /= by;
     }
 
     pub fn joints(&self) -> &[Point] {
@@ -419,7 +457,7 @@ impl Collapse {
                 continue;
             }
             self.peak = self.peak.max(ratio);
-            let beta = self.beta;
+            let beta = self.beta * self.damping_share[i];
             let f: [f64; 6] = std::array::from_fn(|r| {
                 elastic[r] + beta * (k[r][2] * rate[2] + k[r][3] * rate[3] + k[r][5] * rate[5])
             });
@@ -850,6 +888,108 @@ mod tests {
                 "{id:?}: {grown}"
             );
         }
+    }
+
+    fn resized(d: &Design, shape: Shape, mm: u16) -> Design {
+        let mut d = d.clone();
+        for m in &mut d.members {
+            m.stock.section = Section::new(shape, mm).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn ordinary_designs_of_any_section_never_meet_the_rule_for_short_thick_members() {
+        let mut designs = Vec::new();
+        for id in SiteId::ALL {
+            let reference = crate::reference::reference(id);
+            let level = crate::demolition::Level::of(id).design();
+            designs.extend([reference, level]);
+        }
+        designs.push(crate::reference::at_the_limit());
+        for d in designs {
+            let mut sizes = vec![d.clone()];
+            for shape in Shape::ALL {
+                sizes.extend([30, 120, 500].map(|mm| resized(&d, shape, mm)));
+            }
+            for d in sizes {
+                let c = Collapse::crossing(&d, &d.site.site());
+                assert!(c.h > LEAST_STEP, "{:?}: {:e} s", d.site, c.h);
+                assert!(c.damping_share.iter().all(|&s| s == 1.0));
+            }
+        }
+    }
+
+    /// Each top joint of the reference truss becomes two, a short thick member
+    /// apart: the chord pulls on one and the diagonals on the other.
+    fn carried_by_stubs(bigger: usize) -> Design {
+        let site = SiteId::Creek.site();
+        let reference = crate::reference::reference(SiteId::Creek);
+        let fixed = reference.fixed_count();
+        let stub = Stock {
+            material: MaterialId::Hsla,
+            section: Section::new(Shape::Tube, 500).unwrap(),
+        };
+        let mut d = Design::new(&site);
+        let split: Vec<[usize; 2]> = reference.joints[fixed..]
+            .iter()
+            .map(|&p| [0.5, 0.0].map(|down| d.add_joint(&site, p - Point::new(0.0, down)).unwrap()))
+            .collect();
+        for m in &reference.members {
+            let end = usize::from(m.a >= fixed && m.b >= fixed);
+            let at = |j: usize| if j < fixed { j } else { split[j - fixed][end] };
+            let mut stock = m.stock;
+            stock.section = stock.section.step(bigger as i32);
+            d.add_member(at(m.a), at(m.b), stock).unwrap();
+        }
+        for [low, high] in split {
+            d.add_member(low, high, stub).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_short_thick_member_breaks_or_holds_the_bridge_as_it_did_in_tiny_steps() {
+        let site = SiteId::Creek.site();
+        let run = |bigger: usize, frames: usize| {
+            let mut c = Collapse::crossing(&carried_by_stubs(bigger), &site);
+            assert!(c.h > 0.99 * LEAST_STEP, "{:e} s", c.h);
+            for _ in 0..frames {
+                c.step(1.0 / 60.0);
+            }
+            c
+        };
+        let weak = run(3, 81);
+        assert_eq!(weak.first_broken(), [18]);
+        let broke = weak.first_break().unwrap();
+        assert!((broke - 1.3338).abs() < 0.001, "{broke} s");
+        let strong = run(5, 60);
+        assert!(strong.first_break().is_none());
+        let peak = strong.peak_ratio();
+        assert!((peak - 0.588797).abs() < 1e-4, "{peak}");
+    }
+
+    #[test]
+    fn a_shaken_bridge_of_short_thick_members_only_loses_energy() {
+        let site = SiteId::Creek.site();
+        let d = carried_by_stubs(5);
+        let mut c = Collapse::new(&d, &site, None, &[]);
+        c.weight.fill(0.0);
+        c.load.fill(Point::default());
+        c.pos = c.origin.clone();
+        c.rot.fill(0.0);
+        for (j, v) in c.vel.iter_mut().enumerate() {
+            *v = Point::new([0.05, -0.05][j % 2], [0.1, -0.1, 0.05][j % 3]);
+        }
+        let mut last = energy(&c);
+        let start = last;
+        for _ in 0..30 {
+            c.step(1.0 / 60.0);
+            let now = energy(&c);
+            assert!(now < last, "{now:e} after {last:e} at {} s", c.time());
+            last = now;
+        }
+        assert!(last < 0.5 * start && c.first_break().is_none());
     }
 
     #[test]

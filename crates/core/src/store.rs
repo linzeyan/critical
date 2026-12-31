@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::{Design, SiteId, share};
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,10 @@ pub struct Store {
 pub const NARROW_WIDTH: f32 = 760.0;
 
 impl Store {
+    pub fn parse(text: &str) -> Option<Store> {
+        serde_json::from_str(text).ok()
+    }
+
     pub fn tools_open(&self, width: f32) -> bool {
         !self.tools_hidden.unwrap_or(width < NARROW_WIDTH)
     }
@@ -112,15 +119,51 @@ impl Store {
     }
 }
 
-pub fn persistence_path() -> Option<std::path::PathBuf> {
+pub const KEPT_BESIDE: &str = "以前的存檔打不開，已另外留一份，不會被蓋掉";
+
+pub fn damaged_name(name: &str, seconds: u64) -> String {
+    format!("{name}.damaged-{seconds}")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn entries(path: &Path) -> Option<HashMap<String, String>> {
+    ron::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_aside_damaged(path: &Path) -> Option<PathBuf> {
+    let readable = |kv: HashMap<String, String>| {
+        kv.get(STORAGE_KEY)
+            .is_none_or(|text| Store::parse(text).is_some())
+    };
+    if !path.exists() || entries(path).is_some_and(readable) {
+        return None;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let name = path.file_name()?.to_str()?;
+    let kept = path.with_file_name(damaged_name(name, now.ok()?.as_secs()));
+    std::fs::rename(path, &kept).ok()?;
+    Some(kept)
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+pub fn kept_message(kept: &Path) -> String {
+    let short = home()
+        .and_then(|h| Some(Path::new("~").join(kept.strip_prefix(h).ok()?)))
+        .unwrap_or_else(|| kept.to_path_buf());
+    format!("以前的存檔打不開，原檔留在：\n{}", short.display())
+}
+
+pub fn persistence_path() -> Option<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|h| std::path::PathBuf::from(h).join(".local").join("share"))
-        })?;
+        .or_else(|| Some(home()?.join(".local").join("share")))?;
     Some(data.join("critical").join("app.ron"))
 }
 
@@ -159,6 +202,53 @@ mod tests {
         store.record_demolition(SiteId::Creek, 4);
         let back: Store = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
         assert_eq!(back.demolition_best(SiteId::Creek), Some(3));
+    }
+
+    #[test]
+    fn regression_fb20261231c_an_unreadable_save_file_is_set_aside_once_and_a_good_one_stays() {
+        let dir = std::env::temp_dir().join(format!("critical-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.ron");
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(set_aside_damaged(&path), None, "no file is a first start");
+
+        let mut store = Store::default();
+        store.record(SiteId::Creek, 3, 90_000.0);
+        let file = |store: &str| {
+            let kv = HashMap::from([
+                ("window".to_string(), "(width: 1360)".to_string()),
+                (STORAGE_KEY.to_string(), store.to_string()),
+            ]);
+            ron::ser::to_string_pretty(&kv, Default::default()).unwrap()
+        };
+        let good = file(&serde_json::to_string(&store).unwrap());
+        std::fs::write(&path, &good).unwrap();
+        assert_eq!(set_aside_damaged(&path), None);
+        std::fs::write(&path, r#"{"window": "(width: 1360)"}"#).unwrap();
+        assert_eq!(set_aside_damaged(&path), None, "nothing was saved yet");
+        assert_eq!(files(), 1);
+
+        let half = good.as_bytes()[..good.len() / 2].to_vec();
+        for damaged in [
+            half,
+            file("{\"drafts\":").into_bytes(),
+            vec![0xff, 0xfe, 0x00],
+        ] {
+            std::fs::write(&path, &damaged).unwrap();
+            let kept = set_aside_damaged(&path).expect("the damaged file is set aside");
+            assert!(
+                !path.exists(),
+                "nothing is left for the next save to replace"
+            );
+            assert_eq!(std::fs::read(&kept).unwrap(), damaged);
+            let name = kept.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with("app.ron.damaged-"), "{name}");
+            assert_eq!(set_aside_damaged(&path), None, "opening again");
+            assert_eq!(files(), 1);
+            std::fs::remove_file(kept).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

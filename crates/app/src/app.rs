@@ -1,13 +1,14 @@
 use std::ops::{Deref, DerefMut};
 
 use critical_core::session::Session;
-use critical_core::store::STORAGE_KEY;
+use critical_core::store::{KEPT_BESIDE, STORAGE_KEY};
 
 const SCREEN_ALLOWANCE: f32 = 160.0;
 
 pub struct App {
     pub s: Session,
     pub fit_window: bool,
+    pub damaged: bool,
 }
 
 impl Deref for App {
@@ -24,19 +25,28 @@ impl DerefMut for App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shared: Option<String>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        shared: Option<String>,
+        kept: Option<String>,
+    ) -> Self {
         crate::theme::install(&cc.egui_ctx);
         let first_start = cc
             .storage
             .is_none_or(|s| s.get_string(STORAGE_KEY).is_none());
-        let mut app = App {
-            s: Session::new(crate::store::load(cc.storage)),
+        let store = crate::store::load(cc.storage);
+        let damaged = store.is_none();
+        let mut s = Session::new(store.unwrap_or_default());
+        s.now = page_age();
+        s.greet(
+            kept.or_else(|| damaged.then(|| KEPT_BESIDE.to_string())),
+            shared.as_deref(),
+        );
+        App {
+            s,
             fit_window: first_start,
-        };
-        if let Some(code) = shared {
-            app.s.import(&code);
+            damaged,
         }
-        app
     }
 
     pub fn fit_first_window(&mut self, ctx: &egui::Context) {
@@ -55,6 +65,16 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn page_age() -> f64 {
+    eframe::web::now_sec()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn page_age() -> f64 {
+    0.0
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -2,19 +2,16 @@ use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 
-use critical_core::store::{STORAGE_KEY, Store};
+use critical_core::store::{STORAGE_KEY, Store, entries};
 
 fn read(path: &Path) -> HashMap<String, String> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| ron::from_str(&text).ok())
-        .unwrap_or_default()
+    entries(path).unwrap_or_default()
 }
 
 pub fn load(path: &Path) -> Store {
     read(path)
         .get(STORAGE_KEY)
-        .and_then(|text| serde_json::from_str(text).ok())
+        .and_then(|text| Store::parse(text))
         .unwrap_or_default()
 }
 

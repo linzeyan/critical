@@ -72,6 +72,9 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.store.last_site = Some(self.site.id.key().to_string());
+        if std::mem::take(&mut self.damaged) {
+            crate::store::set_aside(storage);
+        }
         crate::store::save(&self.store, storage);
         self.dirty_store = false;
     }
